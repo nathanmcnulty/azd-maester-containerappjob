@@ -591,7 +591,10 @@ try {
   }
   else {
     [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', [System.Management.Automation.Language.NullString]::Value, 'Process')
-    $maesterOutput = @(Invoke-Maester @maesterInvokeParameters)
+    $maesterOutput = @(Invoke-Maester @maesterInvokeParameters 2>&1)
+    if ($maesterOutput.Where({ $_ -is [System.Management.Automation.ErrorRecord] }, 'First').Count) {
+      throw 'assessment.errorStream'
+    }
   }
 }
 catch {
