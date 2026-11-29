@@ -62,6 +62,7 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
       if ($global:ReceiptRunner.Mode -ne 'no-report') { Set-Content $report '<html>private fixture</html>' }
       $errors = if ($global:ReceiptRunner.Mode -eq 'engine-error') { 1 } else { 0 }
       Set-Content $PesterConfiguration.TestResult.OutputPath.Value "<testsuites tests=`"5`" errors=`"$errors`" failures=`"1`" disabled=`"3`" />"
+      if ($global:ReceiptRunner.Mode -eq 'error-stream') { Write-Error 'synthetic upstream detail' -ErrorAction Continue }
       $r
     }
     Mock Invoke-RestMethod {
@@ -131,6 +132,12 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     $global:ReceiptRunner.Mode = $_
     { & (Join-Path $staged 'Invoke-MaesterContainerJob.ps1') } | Should -Throw '*assessment.*'
     $global:ReceiptRunner.Uploads.Count | Should -Be 0
+  }
+  It 'rejects a nonterminating assessment error even when the evidence is otherwise valid' {
+    $global:ReceiptRunner.Mode = 'error-stream'
+    { & (Join-Path $staged 'Invoke-MaesterContainerJob.ps1') } | Should -Throw '*assessment.errorStream*'
+    $global:ReceiptRunner.Uploads.Count | Should -Be 0
+    $global:ReceiptRunner.Receipt | Should -BeNullOrEmpty
   }
   It 'records archive failure without claiming required publication succeeded' {
     $global:ReceiptRunner.Mode = 'archive-failure'
