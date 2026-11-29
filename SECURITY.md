@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Report suspected vulnerabilities privately through GitHub's **Report a vulnerability** flow on the repository's **Security** tab. If private vulnerability reporting is unavailable, contact the maintainer privately through the GitHub profile.
+Report suspected vulnerabilities through [GitHub private vulnerability reporting](https://github.com/nathanmcnulty/azd-maester-containerappjob/security/advisories/new). You can also open the repository's **Security** tab and select **Report a vulnerability**.
 
 Include the affected commit, a description of the impact, and the minimum reproducible detail needed to investigate. Use synthetic data and redact credentials, tokens, tenant identifiers, and deployment output.
 
