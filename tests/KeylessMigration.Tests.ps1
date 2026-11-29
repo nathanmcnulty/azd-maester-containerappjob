@@ -49,6 +49,14 @@ Describe 'Read-only keyless migration guard' {
       { Assert-MaesterKeylessProvisioning @parameters } | Should -Throw '*receipt-aware*'
     }
   }
+  It 'requires a JSON boolean false in storage inventory: <Value>' -ForEach @(
+    @{ Value = 'false' }, @{ Value = 0 }, @{ Value = $null }, @{ Value = @(1) }
+  ) {
+    InModuleScope Maester-KeylessMigration -Parameters @{ Value = $Value } {
+      $state.sharedKey = $Value
+      { Assert-MaesterKeylessProvisioning @parameters } | Should -Throw '*Shared Key*'
+    }
+  }
   It 'blocks inherited Blob Data Owner without pretending Reader restricts it' {
     InModuleScope Maester-KeylessMigration {
       $state.broadRole = $true
