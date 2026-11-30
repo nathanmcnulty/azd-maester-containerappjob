@@ -1,0 +1,184 @@
+Describe 'Reviewed local custom packages' {
+  BeforeAll {
+    $repo = Split-Path $PSScriptRoot -Parent
+    Import-Module (Join-Path $repo 'scripts/Maester.CustomTests.psm1') -Force
+    $tenant = [guid]'11111111-1111-4111-8111-111111111111'
+    $subscription = [guid]'22222222-2222-4222-8222-222222222222'
+    function New-FixturePackage {
+      param([string[]]$Gaps = @())
+      New-MaesterCustomPackage -SourcePath $source -Destination $destination -PackageId DEMO `
+        -SourceRepository https://example.org/reviewed -SourceRevision ('a' * 40) `
+        -TenantId $tenant -SubscriptionId $subscription -PermissionGaps $Gaps
+    }
+
+    function Update-FixtureManifest {
+      param([scriptblock]$Change)
+      $manifestPath = Join-Path $destination 'manifest.json'
+      $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
+      & $Change $manifest
+      $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath
+      (Get-FileHash -LiteralPath $manifestPath).Hash.ToLowerInvariant()
+    }
+  }
+
+  BeforeEach {
+    $root = (New-Item -ItemType Directory -Path (Join-Path $TestDrive ([guid]::NewGuid()))).FullName
+    $source = (New-Item -ItemType Directory -Path "$root/source").FullName
+    $destination = "$root/package"
+    $composite = (New-Item -ItemType Directory -Path "$root/tests").FullName
+    @'
+Describe 'Inert fixture' {
+    It 'CUSTOM.DEMO.1: Synthetic arithmetic' { 42 | Should -Be 42 }
+}
+'@ | Set-Content "$source/Arithmetic.Tests.ps1"
+  }
+
+  It 'binds deterministic package bytes and an explicit ACR launch command to the approved digest' {
+    $built = New-FixturePackage
+    $second = New-MaesterCustomPackage $source "$root/second" DEMO https://example.org/reviewed ('a' * 40) $tenant $subscription
+    $second.ManifestSha256 | Should -BeExactly $built.ManifestSha256
+    $context = & "$repo/scripts/New-MaesterCustomImageContext.ps1" $destination $built.ManifestSha256 "example.org/maester@sha256:$('b'*64)" "$root/context"
+    $context.JobCommand[-2] | Should -BeExactly '-EnableCustomTests'
+    $context.JobCommand[-1] | Should -BeExactly $built.ManifestSha256
+    @(Get-ChildItem -LiteralPath $context.Context -Name) | Should -HaveCount 3
+    $verified = Read-MaesterCustomPackage $context.Context $built.ManifestSha256
+    $verified.Manifest.ArchiveSha256 | Should -BeExactly $built.ArchiveSha256
+  }
+
+  It 'rejects a wrong manifest pin and changed archive bytes' {
+    $built = New-FixturePackage
+    { Read-MaesterCustomPackage $destination ('b' * 64) } | Should -Throw '*custom.manifestHashMismatch*'
+    Add-Content "$destination/package.zip" 'changed'
+    { Read-MaesterCustomPackage $destination $built.ManifestSha256 } | Should -Throw '*custom.archiveMismatch*'
+  }
+
+  It 'rejects paths and ID collisions before returning any package' -ForEach @(
+    @{ Path = '../Arithmetic.Tests.ps1'; Failure = 'invalidPath' },
+    @{ Path = 'dir/%2e%2e/Arithmetic.Tests.ps1'; Failure = 'invalidPath' },
+    @{ Path = 'C:/Arithmetic.Tests.ps1'; Failure = 'invalidPath' },
+    @{ Path = 'arithmetic.Tests.ps1'; Failure = 'pathCollision' },
+    @{ Path = 'Other.Tests.ps1'; Failure = 'invalidTestId' }
+  ) {
+    $null = New-FixturePackage
+    $pin = Update-FixtureManifest {
+      param($manifest)
+      $original = $manifest.Files[0]
+      $manifest.Files += @{ Path = $Path; Length = $original.Length; Sha256 = $original.Sha256; TestIds = $original.TestIds }
+    }
+    { Read-MaesterCustomPackage $destination $pin } | Should -Throw "*custom.$Failure*"
+  }
+
+  It 'rejects ZIP members with unexpected names, link attributes or claimed expansion' -ForEach @(
+    @{ Entry = '../Arithmetic.Tests.ps1'; Attributes = 0; ExtraBytes = 0; Failure = 'unsafeArchiveEntry' },
+    @{ Entry = 'Arithmetic.Tests.ps1'; Attributes = -1577058304; ExtraBytes = 0; Failure = 'unsafeArchiveEntry' },
+    @{ Entry = 'Arithmetic.Tests.ps1'; Attributes = 0; ExtraBytes = 2MB; Failure = 'inventoryMismatch' }
+  ) {
+    $null = New-FixturePackage
+    $zipPath = "$destination/package.zip"
+    Remove-Item -LiteralPath $zipPath
+    $zip = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+      $item = $zip.CreateEntry($Entry)
+      $item.ExternalAttributes = $Attributes
+      $inputBytes = [IO.File]::ReadAllBytes("$source/Arithmetic.Tests.ps1")
+      $stream = $item.Open()
+      try {
+        $stream.Write($inputBytes)
+        $stream.Write([byte[]]::new($ExtraBytes))
+      } finally { $stream.Dispose() }
+    } finally { $zip.Dispose() }
+    $pin = Update-FixtureManifest {
+      param($manifest)
+      $manifest.ArchiveLength = (Get-Item -LiteralPath $zipPath).Length
+      $manifest.ArchiveSha256 = (Get-FileHash -LiteralPath $zipPath).Hash.ToLowerInvariant()
+    }
+    { Read-MaesterCustomPackage $destination $pin } | Should -Throw "*custom.$Failure*"
+  }
+
+  It 'rejects incompatible runtime metadata and a foreign host before discovery' -ForEach @(
+    @{ Key = 'Maester'; Value = '2.2.0' },
+    @{ Key = 'Pester'; Value = '5.7.1' },
+    @{ Key = 'PowerShellMinimum'; Value = '7.4' },
+    @{ Key = 'Host'; Value = 'function-app' }
+  ) {
+    $null = New-FixturePackage
+    $pin = Update-FixtureManifest { param($manifest) $manifest[$Key] = $Value }
+    { Read-MaesterCustomPackage $destination $pin } | Should -Throw '*custom.invalidManifest*'
+  }
+
+  It 'rejects a linked input and leaves the destination absent' -ForEach @(
+    @{ LinkType = 'SymbolicLink' }, @{ LinkType = 'HardLink' }
+  ) {
+    $null = New-Item -ItemType $LinkType -Path "$source/linked.ps1" -Target "$source/Arithmetic.Tests.ps1"
+    { New-FixturePackage } | Should -Throw '*custom.invalidLocalPath*'
+    Test-Path $destination | Should -BeFalse
+  }
+
+  It 'records unresolved permission metadata and refuses staging or image inclusion' {
+    $built = New-FixturePackage -Gaps 'Graph Example.Read'
+    $package = Read-MaesterCustomPackage $destination $built.ManifestSha256
+    $package.Manifest.PermissionGaps[0] | Should -BeExactly 'Graph Example.Read'
+    { Add-MaesterCustomTests $package $composite } | Should -Throw '*custom.unresolvedPermissions*'
+    { & "$repo/scripts/New-MaesterCustomImageContext.ps1" $destination $built.ManifestSha256 "example.org/maester@sha256:$('a'*64)" "$root/context" } | Should -Throw '*custom.unresolvedPermissions*'
+    Test-Path "$composite/Custom" | Should -BeFalse
+  }
+
+  It 'rejects built-in collisions and checks for changed bytes before invocation' {
+    $built = New-FixturePackage
+    $package = Read-MaesterCustomPackage $destination $built.ManifestSha256
+    $builtIn = "$composite/BuiltIn.Tests.ps1"
+    'CUSTOM.DEMO.1: collision' | Set-Content $builtIn
+    { Add-MaesterCustomTests $package $composite } | Should -Throw '*custom.builtInTestIdCollision*'
+    'built-in fixture' | Set-Content $builtIn
+    $null = New-Item -ItemType Directory "$composite/custom"
+    { Add-MaesterCustomTests $package $composite } | Should -Throw '*custom.builtInPathCollision*'
+    Remove-Item "$composite/custom"
+    $inventory = Add-MaesterCustomTests $package $composite
+    { Assert-MaesterCustomComposite $composite $inventory } | Should -Not -Throw
+    'changed' | Set-Content $builtIn
+    { Assert-MaesterCustomComposite $composite $inventory } | Should -Throw '*custom.compositeChanged*'
+  }
+
+  It 'requires the exact Graph and Azure tenant and subscription' {
+    $built = New-FixturePackage
+    $package = Read-MaesterCustomPackage $destination $built.ManifestSha256
+    $foreign = '33333333-3333-4333-8333-333333333333'
+    { Assert-MaesterCustomTarget $package $tenant $tenant $subscription } | Should -Not -Throw
+    { Assert-MaesterCustomTarget $package $foreign $tenant $subscription } | Should -Throw '*custom.targetMismatch*'
+    { Assert-MaesterCustomTarget $package $tenant $foreign $subscription } | Should -Throw '*custom.targetMismatch*'
+    { Assert-MaesterCustomTarget $package $tenant $tenant $foreign } | Should -Throw '*custom.targetMismatch*'
+  }
+
+  It 'cleans the owned run directory on completion and when an exception is in flight' -ForEach @(
+    @{ Failed = $true }, @{ Failed = $false }
+  ) {
+    $runner = Join-Path $repo 'scripts/Invoke-MaesterContainerJob.ps1'
+    $tokens = $null
+    $errors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile($runner, [ref]$tokens, [ref]$errors)
+    $cleanup = $ast.Find({
+      param($node)
+      $node -is [Management.Automation.Language.IfStatementAst] -and
+        $node.Clauses[0].Item1.Extent.Text -ceq '$EnableCustomTests -and $tempRoot'
+    }, $true).Extent.Text
+    $cleanup | Should -Not -BeNullOrEmpty
+    $package = New-FixturePackage
+    $tempRoot = $composite
+    $EnableCustomTests = $true
+    $null = Add-MaesterCustomTests (Read-MaesterCustomPackage $destination $package.ManifestSha256) $tempRoot
+    try {
+      try {
+        if ($Failed) { throw 'synthetic failure' }
+      } finally { . ([scriptblock]::Create($cleanup)) }
+    } catch { $_.Exception.Message | Should -BeExactly 'synthetic failure' }
+    Test-Path $tempRoot | Should -BeFalse
+    Test-Path $destination | Should -BeTrue
+  }
+
+  It 'requires explicit selection and fails before opening an incomplete package' {
+    $runner = Join-Path $repo 'scripts/Invoke-MaesterContainerJob.ps1'
+    { & $runner -CustomPackageRoot $destination } | Should -Throw '*custom.explicitEnablementRequired*'
+    { & $runner -EnableCustomTests } | Should -Throw '*custom.invalidRunnerOptions*'
+    { & $runner -EnableCustomTests -CustomPackageRoot $destination -CustomManifestSha256 ('a'*64) -EnableApprovedDrift } | Should -Throw '*custom.invalidRunnerOptions*'
+  }
+}

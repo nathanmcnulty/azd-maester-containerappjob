@@ -7,6 +7,9 @@
 [CmdletBinding()]
 param(
   [switch]$ValidateRuntimeOnly,
+  [switch]$EnableCustomTests,
+  [string]$CustomPackageRoot,
+  [string]$CustomManifestSha256,
   [switch]$EnableApprovedDrift,
   [string]$DriftInputRoot,
   [string]$DriftExpectedBaselineManifestSha256,
@@ -27,6 +30,15 @@ if (-not $IsLinux -or [System.Runtime.InteropServices.RuntimeInformation]::Proce
 # abort the script. Critical sections use explicit -ErrorAction Stop instead.
 $ErrorActionPreference = 'Continue'
 $ConfirmPreference = 'None'
+
+if ($EnableCustomTests) {
+  if ($ValidateRuntimeOnly -or $EnableApprovedDrift -or -not $CustomPackageRoot -or -not $CustomManifestSha256) {
+    throw 'custom.invalidRunnerOptions'
+  }
+}
+elseif ($PSBoundParameters.ContainsKey('CustomPackageRoot') -or $PSBoundParameters.ContainsKey('CustomManifestSha256')) {
+  throw 'custom.explicitEnablementRequired'
+}
 
 function Initialize-MaesterAssessmentTests {
   [CmdletBinding()]
@@ -329,7 +341,16 @@ foreach ($name in $requiredModules) {
   $evidenceModules[$name] = $loaded[0].Version.ToString()
 }
 
-Connect-AzAccount -Identity -ErrorAction Stop | Out-Null
+if ($EnableCustomTests) {
+  Import-Module (Join-Path $PSScriptRoot 'Maester.CustomTests.psm1') -Force -ErrorAction Stop
+  $customPackage = Read-MaesterCustomPackage -PackageRoot $CustomPackageRoot -ManifestSha256 $CustomManifestSha256 -ErrorAction Stop
+  if ($customPackage.Manifest.PermissionGaps.Count) { throw 'custom.unresolvedPermissions' }
+  if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) { throw 'custom.upstreamMailRunsBeforeAccounting' }
+  Connect-AzAccount -Identity -Tenant $customPackage.Manifest.TenantId -Subscription $customPackage.Manifest.SubscriptionId -ErrorAction Stop | Out-Null
+}
+else {
+  Connect-AzAccount -Identity -ErrorAction Stop | Out-Null
+}
 Connect-MgGraph -Identity -NoWelcome -ErrorAction Stop | Out-Null
 
 $tenantId = $null
@@ -340,6 +361,12 @@ try {
   }
 }
 catch {
+}
+
+if ($EnableCustomTests) {
+  $azContext = Get-AzContext -ErrorAction Stop
+  Assert-MaesterCustomTarget -Package $customPackage -GraphTenantId $tenantId -AzureTenantId $azContext.Tenant.Id `
+    -AzureSubscriptionId $azContext.Subscription.Id -ErrorAction Stop
 }
 
 $moera = $null
@@ -473,12 +500,13 @@ $tempRoot = $null
 $approvedDriftRun = $null
 $approvedDriftPrimaryFailure = $null
 $approvedDriftReceipt = $null
-if (-not $EnableApprovedDrift) {
+if (-not $EnableApprovedDrift -and -not $EnableCustomTests) {
   $tempRoot = Join-Path -Path $tempBase -ChildPath ("maester-{0}-{1}" -f (Get-Date -Format 'yyyyMMddHHmmss'), [guid]::NewGuid().ToString('N'))
   New-Item -Path $tempRoot -ItemType Directory -Force | Out-Null
 }
 
-$maesterModule = Get-Module -Name Maester -ListAvailable |
+$maesterModule = if ($EnableCustomTests) { Get-Module -Name Maester } else { Get-Module -Name Maester -ListAvailable }
+$maesterModule = $maesterModule |
   Where-Object { $_.Version -eq [version]'2.3.0' } |
   Select-Object -First 1
 if (-not $maesterModule) {
@@ -538,6 +566,10 @@ if ($EnableApprovedDrift) {
   }
 }
 
+if ($EnableCustomTests) {
+  $tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-custom-').FullName
+}
+
 # BEGIN What-If test preparation
 if (-not $EnableApprovedDrift) {
   $preparedTests = Initialize-MaesterAssessmentTests -SourcePath $testsPath -DestinationPath (Join-Path $tempRoot 'maester-tests') -ErrorAction Stop
@@ -545,6 +577,10 @@ if (-not $EnableApprovedDrift) {
   Write-Output ('MAESTER_TEST_COMPATIBILITY_V1:' + ($preparedTests.Compatibility | ConvertTo-Json -Depth 3 -Compress))
 }
 # END What-If test preparation
+
+if ($EnableCustomTests) {
+  $customInventory = Add-MaesterCustomTests -Package $customPackage -TestsPath $testsPath -ErrorAction Stop
+}
 
 $junitPath = Join-Path $tempRoot 'pester-junit.xml'
 $pesterConfig = [PesterConfiguration]@{
@@ -591,7 +627,16 @@ try {
   }
   else {
     [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', [System.Management.Automation.Language.NullString]::Value, 'Process')
-    $maesterOutput = @(Invoke-Maester @maesterInvokeParameters)
+    if ($EnableCustomTests) {
+      Assert-MaesterCustomComposite -TestsPath $testsPath -ExpectedInventory $customInventory -ErrorAction Stop
+      $maesterOutput = @(Invoke-Maester @maesterInvokeParameters 2>&1)
+      if (@($maesterOutput | Where-Object { $_ -is [Management.Automation.ErrorRecord] }).Count) {
+        throw 'custom.maesterInvocationErrors'
+      }
+    }
+    else {
+      $maesterOutput = @(Invoke-Maester @maesterInvokeParameters)
+    }
   }
 }
 catch {
@@ -601,6 +646,7 @@ catch {
     $failure.Data['InvocationException'] = $invocationException
     throw $failure
   }
+  if ($EnableCustomTests) { throw 'custom.invocationFailed' }
   throw "Invoke-Maester failed: $($invocationException.Message)"
 }
 finally {
@@ -621,6 +667,10 @@ if ($EnableApprovedDrift) {
 else {
   $outputHtmlPath = Join-Path $tempRoot 'assessment.html'
   $assessmentEvidence = Get-MaesterAssessmentEvidence -Output $maesterOutput -JunitPath $junitPath -TestsPath $testsPath -ReportPath $outputHtmlPath -ErrorAction Stop
+}
+
+if ($EnableCustomTests) {
+  $customEvidence = Get-MaesterCustomEvidence -Package $customPackage -Output $maesterOutput -TestsPath $testsPath -ErrorAction Stop
 }
 
 Write-Output "Maester run completed. Report generated successfully."
@@ -680,6 +730,7 @@ if (-not $EnableApprovedDrift -and -not [string]::IsNullOrWhiteSpace($StorageAcc
     Runtime = [ordered]@{ PowerShell = $PSVersionTable.PSVersion.ToString(); DotNet = [Environment]::Version.ToString(); Edition = $PSVersionTable.PSEdition; OS = 'Linux'; Architecture = 'X64'; Modules = $evidenceModules }
     Assessment = $assessmentEvidence; Publication = $publication
   }
+  if ($EnableCustomTests) { $validationReceipt.CustomTests = $customEvidence }
   $receiptPath = Join-Path $tempRoot 'validation-receipt.json'
   $validationReceipt | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $receiptPath -Encoding utf8 -ErrorAction Stop
   Set-BlobContent -AccountName $StorageAccountName -Container $ExportContainer -BlobName "validation-receipts/$executionName.json" -SourcePath $receiptPath -StorageToken $storageToken -ContentType 'application/json' -AccessTier 'Cool'
@@ -690,6 +741,9 @@ catch {
   throw
 }
 finally {
+  if ($EnableCustomTests -and $tempRoot) {
+    Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction Stop
+  }
   if ($EnableApprovedDrift -and $null -ne $approvedDriftRun) {
     try { Remove-ApprovedDriftRunRoot }
     catch {
