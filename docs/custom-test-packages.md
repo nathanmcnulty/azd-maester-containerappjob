@@ -61,7 +61,7 @@ An explicitly managed local invocation can use `-EnableCustomTests -CustomPackag
 
 ## Assessment and rollback
 
-The runner copies the locked built-in suite using its existing What-If preparation and adds verified files under `Custom/` in a private directory. It rechecks the composite and passes one path to Maester. Runtime failures and unexpected, missing, or duplicate custom results block report publication. Ordinary assertion failures remain findings. The private run directory is cleaned up on success and failure.
+The runner copies the locked built-in suite using its existing What-If preparation and adds verified files beside the locked members of `Custom/` in a private directory. It rejects overlapping file paths and test IDs. It rechecks the composite and passes one path to Maester. Runtime failures and unexpected, missing, or duplicate custom results block report publication. Ordinary assertion failures remain findings. The private run directory is cleaned up on success and failure.
 
 The private execution receipt adds `CustomTests` with source and package identity, manifest and archive SHA-256, a target fingerprint, discovered IDs and states, and the IDs and count with states other than Skipped or NotRun. The manifest hash commits to the file inventory. The existing report and publication evidence stays in its existing fields. The baseline receipt checker continues to accept baseline receipts only.
 

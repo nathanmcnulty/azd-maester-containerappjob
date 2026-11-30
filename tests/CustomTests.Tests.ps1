@@ -139,6 +139,46 @@ Describe 'Inert fixture' {
     { Assert-MaesterCustomComposite $composite $inventory } | Should -Throw '*custom.compositeChanged*'
   }
 
+  It 'adds package files beside locked Custom members and accounts only for the package' {
+    $locked = (New-Item -ItemType Directory "$composite/Custom/nested" -Force).FullName
+    $null = New-Item -ItemType Directory "$source/nested"
+    'reviewed helper' | Set-Content "$source/nested/notes.md"
+    'upstream readme' | Set-Content "$composite/Custom/README.md"
+    "# Locked placeholder case" | Set-Content "$locked/Placeholder.Tests.ps1"
+    $hash = (Get-FileHash "$composite/Custom/README.md").Hash
+    $built = New-FixturePackage
+    $package = Read-MaesterCustomPackage $destination $built.ManifestSha256
+    $inventory = Add-MaesterCustomTests $package $composite
+    $inventory['Custom/README.md'] | Should -BeExactly $hash
+    Test-Path "$locked/notes.md" | Should -BeTrue
+    $packageCase = @{ ScriptBlockFile = "$composite/Custom/Arithmetic.Tests.ps1"; Id = 'CUSTOM.DEMO.1'; Result = 'Passed' }
+    $lockedCase = @{ ScriptBlockFile = "$locked/Placeholder.Tests.ps1"; Id = 'LOCKED.1'; Result = 'Passed' }
+    $output = [pscustomobject]@{ Tests = @($lockedCase, $packageCase) }
+    (Get-MaesterCustomEvidence $package @($output) $composite).ExecutedIds | Should -BeExactly 'CUSTOM.DEMO.1'
+    $lockedCase.Id = 'custom.demo.1'
+    { Get-MaesterCustomEvidence $package @($output) $composite } | Should -Throw '*custom.resultInventoryMismatch*'
+    $lockedCase.Id = 'CUSTOM.DEMO.EXTRA'
+    $lockedCase.ScriptBlockFile = $packageCase.ScriptBlockFile
+    { Get-MaesterCustomEvidence $package @($output) $composite } | Should -Throw '*custom.resultInventoryMismatch*'
+  }
+
+  It 'refuses a locked file or directory overlap before writing package files' -ForEach @(
+    @{ LockedPath = 'README.md'; IsDirectory = $false; PackagePath = 'readme.md' },
+    @{ LockedPath = 'nested.md'; IsDirectory = $false; PackagePath = 'nested.md/helper.ps1' },
+    @{ LockedPath = 'NESTED'; IsDirectory = $true; PackagePath = 'nested/helper.ps1' },
+    @{ LockedPath = 'helper.ps1'; IsDirectory = $true; PackagePath = 'helper.ps1' }
+  ) {
+    $null = New-Item -ItemType Directory "$composite/Custom"
+    if ($IsDirectory) { $null = New-Item -ItemType Directory "$composite/Custom/$LockedPath" }
+    else { '# locked' | Set-Content "$composite/Custom/$LockedPath" }
+    $null = New-Item -ItemType Directory (Split-Path "$source/$PackagePath" -Parent) -Force
+    '# package' | Set-Content "$source/$PackagePath"
+    $built = New-FixturePackage
+    $package = Read-MaesterCustomPackage $destination $built.ManifestSha256
+    { Add-MaesterCustomTests $package $composite } | Should -Throw '*custom.builtInPathCollision*'
+    Test-Path "$composite/Custom/Arithmetic.Tests.ps1" | Should -BeFalse
+  }
+
   It 'requires the exact Graph and Azure tenant and subscription' {
     $built = New-FixturePackage
     $package = Read-MaesterCustomPackage $destination $built.ManifestSha256

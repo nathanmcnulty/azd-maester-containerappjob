@@ -281,17 +281,37 @@ function Get-CustomCompositeInventory {
   ,$inventory
 }
 
+function Assert-CustomBuiltInPaths {
+  param($Package, $BuiltInInventory)
+  $lockedPaths = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
+  foreach ($path in $BuiltInInventory.Keys) {
+    # All package paths are ASCII. Normalize the locked names before comparing.
+    if (-not $lockedPaths.TryAdd($path.Normalize(), $path)) { throw 'custom.builtInPathCollision' }
+  }
+  foreach ($file in $Package.Manifest.Files) {
+    $path = "Custom/$($file.Path)"
+    if ($lockedPaths.ContainsKey($path)) { throw 'custom.builtInPathCollision' }
+    for ($parent = [IO.Path]::GetDirectoryName($path); $parent; $parent = [IO.Path]::GetDirectoryName($parent)) {
+      if ($lockedPaths.ContainsKey($parent) -and
+          ($lockedPaths[$parent] -cne $parent -or $BuiltInInventory[$parent] -cne 'directory')) {
+        throw 'custom.builtInPathCollision'
+      }
+    }
+  }
+}
+
 function Add-MaesterCustomTests {
   [CmdletBinding()]
   param([Parameter(Mandatory)]$Package, [Parameter(Mandatory)][string]$TestsPath)
   Assert-CustomLocalPath $TestsPath -Directory
   if ($Package.Manifest.PermissionGaps.Count) { throw 'custom.unresolvedPermissions' }
-  $existingCustom = @(Get-ChildItem -LiteralPath $TestsPath -Force | Where-Object Name -IEQ 'Custom')
-  if ($existingCustom.Count) { throw 'custom.builtInPathCollision' }
+  $builtInInventory = Get-CustomCompositeInventory $TestsPath
+  Assert-CustomBuiltInPaths $Package $builtInInventory
   $ids = @($Package.Manifest.Files | ForEach-Object { $_.TestIds })
   $pattern = '(?i)(?<![A-Za-z0-9.-])(?:' + (($ids | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')(?![A-Za-z0-9.-])'
-  foreach ($file in Get-ChildItem -LiteralPath $TestsPath -Recurse -File -Filter '*.ps1') {
-    if ([IO.File]::ReadAllText($file.FullName) -match $pattern) { throw 'custom.builtInTestIdCollision' }
+  foreach ($path in $builtInInventory.Keys) {
+    if ($builtInInventory[$path] -ne 'directory' -and $path -match '\.ps(?:1|m1)\z' -and
+        [IO.File]::ReadAllText((Join-Path $TestsPath $path)) -match $pattern) { throw 'custom.builtInTestIdCollision' }
   }
   $customRoot = Join-Path $TestsPath 'Custom'
   foreach ($file in $Package.Manifest.Files) {
@@ -303,6 +323,11 @@ function Add-MaesterCustomTests {
     [IO.File]::SetUnixFileMode($path, [IO.UnixFileMode]::UserRead)
   }
   $inventory = Get-CustomCompositeInventory $TestsPath
+  foreach ($path in $builtInInventory.Keys) {
+    if (-not $inventory.ContainsKey($path) -or $inventory[$path] -cne $builtInInventory[$path]) {
+      throw 'custom.compositeChanged'
+    }
+  }
   foreach ($file in $Package.Manifest.Files) {
     if (-not $inventory.ContainsKey("Custom/$($file.Path)") -or $inventory["Custom/$($file.Path)"] -ine $file.Sha256) {
       throw 'custom.compositeChanged'
@@ -331,16 +356,21 @@ function Get-MaesterCustomEvidence {
   # The ordinary assessment gate has already verified the result and JUnit totals.
   $result = $Output | Where-Object { $null -ne $_ -and $_.PSObject.Properties['Tests'] }
   $expected = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
+  $packagePaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
   foreach ($file in $Package.Manifest.Files) {
-    foreach ($id in $file.TestIds) { $expected.Add($id, (Join-Path $TestsPath "Custom/$($file.Path)")) }
+    $path = Join-Path $TestsPath "Custom/$($file.Path)"
+    $null = $packagePaths.Add($path)
+    foreach ($id in $file.TestIds) { $expected.Add($id, $path) }
   }
   $cases = [ordered]@{}
-  $customPrefix = (Join-Path $TestsPath 'Custom') + '/'
   foreach ($test in $result.Tests) {
-    $fromCustom = $test.ScriptBlockFile -and [IO.Path]::GetFullPath($test.ScriptBlockFile).StartsWith($customPrefix, [StringComparison]::Ordinal)
-    if (-not $fromCustom -and -not $expected.ContainsKey([string]$test.Id)) { continue }
-    if (-not $fromCustom -or -not $expected.ContainsKey([string]$test.Id) -or
-        $expected[$test.Id] -cne $test.ScriptBlockFile -or $cases.Contains($test.Id)) { throw 'custom.resultInventoryMismatch' }
+    $id = [string]$test.Id
+    $path = if ($test.ScriptBlockFile) { [IO.Path]::GetFullPath($test.ScriptBlockFile) } else { '' }
+    $fromPackage = $packagePaths.Contains($path)
+    if (-not $fromPackage -and -not $expected.ContainsKey($id)) { continue }
+    if (-not $expected.ContainsKey($id) -or $expected[$id] -cne $path -or $cases.Contains($id)) {
+      throw 'custom.resultInventoryMismatch'
+    }
     $cases.Add($test.Id, $test.Result)
   }
   if ($cases.Count -ne $expected.Count -or @($cases.Keys | Where-Object { $_ -cnotin $expected.Keys }).Count) {
