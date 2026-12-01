@@ -18,7 +18,18 @@ if (@(Get-ChildItem $bundle -Recurse -File -Filter '*.Tests.ps1').Count -ne 519)
 $root = Split-Path $PSScriptRoot -Parent
 $isContainer = Test-Path (Join-Path $root 'scripts/Invoke-MaesterContainerJob.ps1')
 $runner = Get-Content (Join-Path $root $(if ($isContainer) { 'scripts/Invoke-MaesterContainerJob.ps1' } else { 'scripts/Invoke-MaesterAutomationRunbook.ps1' })) -Raw
-if ($isContainer) { Import-Module (Join-Path $root 'scripts/Maester.AssessmentEvidence.psm1') -Force }
+if ($isContainer) {
+    Import-Module (Join-Path $root 'scripts/Maester.AssessmentEvidence.psm1') -Force
+    Import-Module (Join-Path $root 'scripts/Maester.CustomTests.psm1') -Force
+    $runnerAst = [Management.Automation.Language.Parser]::ParseInput($runner, [ref]$null, [ref]$null)
+    foreach ($name in 'Initialize-MaesterAssessmentTests','Repair-MaesterWhatIfDiscovery') {
+        $definition = $runnerAst.Find({
+            param($node)
+            $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
+        }, $true).Extent.Text
+        . ([scriptblock]::Create($definition))
+    }
+}
 else {
     $first = $runner.IndexOf('# BEGIN shared pure assessment health contract')
     $last = $runner.IndexOf('# END shared pure assessment health contract')
@@ -48,7 +59,13 @@ $temp = Join-Path ([IO.Path]::GetTempPath()) "maester-230-compat-$([guid]::NewGu
 $originalDrift = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
 $checks = [Collections.Generic.List[object]]::new()
 try {
-    foreach ($mode in @('policy','runtime-error','setup-error','core-skipped')) {
+    $modes = @('policy','runtime-error','setup-error','core-skipped')
+    if ($isContainer) { $modes += 'custom','custom-runtime-error','custom-accounting-error' }
+    foreach ($mode in $modes) {
+        # A custom-looking tree beside the selected root must stay outside discovery.
+        $ambient = Join-Path $temp "$mode/ambient/Custom"
+        $null = New-Item -ItemType Directory -Path $ambient -Force
+        "throw 'AMBIENT_CUSTOM_FILE_EXECUTED'" | Set-Content (Join-Path $ambient 'Ambient.Tests.ps1')
         $global:Maester230FixtureMode = $mode
         $testsPath = Join-Path $temp "$mode/tests"
         $tempRoot = Join-Path $temp "$mode/output"
@@ -77,6 +94,50 @@ Describe 'Release compatibility' {
         if ($mode -eq 'setup-error') {
             "Describe 'Engine failure' { BeforeAll { throw 'synthetic setup failure' }; It 'OFFLINE.SETUP: Unreachable.' { 1 | Should -Be 1 } }" | Set-Content (Join-Path $testsPath 'Engine.Tests.ps1')
         }
+        $EnableCustomTests = $mode.StartsWith('custom')
+        if ($EnableCustomTests) {
+            $source = Join-Path $temp "$mode/package-source"
+            $null = New-Item -ItemType Directory -Path $source
+            @'
+BeforeAll { . (Join-Path $PSScriptRoot 'Fixture.ps1') }
+Describe 'Reviewed inert package' {
+    It 'CUSTOM.FIXTURE.1: Local arithmetic via reviewed helper' { Get-FixtureNumber | Should -Be 42 }
+}
+'@ | Set-Content (Join-Path $source 'Fixture.Tests.ps1')
+            'function Get-FixtureNumber { 42 }' | Set-Content (Join-Path $source 'Fixture.ps1')
+            if ($mode -eq 'custom-runtime-error') {
+                'function Get-FixtureNumber { throw [IO.IOException]::new("synthetic custom runtime error") }' | Set-Content (Join-Path $source 'Fixture.ps1')
+            }
+            if ($mode -eq 'custom-accounting-error') {
+                @'
+if ($false) {
+    Describe 'Missing from discovery' {
+        It 'CUSTOM.FIXTURE.2: Never discovered' { 42 | Should -Be 42 }
+    }
+}
+'@ | Add-Content (Join-Path $source 'Fixture.Tests.ps1')
+            }
+            $built = New-MaesterCustomPackage $source (Join-Path $temp "$mode/package") FIXTURE https://example.org/synthetic ('a' * 40) ([guid]::NewGuid()) ([guid]::NewGuid())
+            $customPackage = Read-MaesterCustomPackage $built.Path $built.ManifestSha256
+            $lockedReadme = Join-Path $bundle 'Custom/README.md'
+            $lockedReadmeHash = (Get-FileHash -LiteralPath $lockedReadme).Hash
+            $prepared = Initialize-MaesterAssessmentTests -SourcePath $bundle -DestinationPath (Join-Path $tempRoot 'full-tests')
+            $fullInventory = Add-MaesterCustomTests $customPackage $prepared.TestsPath
+            Assert-MaesterCustomComposite $prepared.TestsPath $fullInventory
+            if ($fullInventory['Custom/README.md'] -cne $lockedReadmeHash -or
+                (Get-FileHash -LiteralPath $lockedReadme).Hash -cne $lockedReadmeHash -or
+                @(Get-ChildItem -LiteralPath $prepared.TestsPath -Recurse -File -Filter '*.Tests.ps1').Count -ne 520) {
+                throw 'The full locked suite or its Custom placeholder was not preserved.'
+            }
+            # Run only the inert package and the two wrapped built-ins offline.
+            # Copy the verified Custom subtree from the full production composite.
+            Copy-Item -LiteralPath (Join-Path $prepared.TestsPath 'Custom') -Destination $testsPath -Recurse
+            $customInventory = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+            foreach ($item in Get-ChildItem -LiteralPath $testsPath -Recurse -Force) {
+                $path = [IO.Path]::GetRelativePath($testsPath, $item.FullName)
+                $customInventory.Add($path, $(if ($item.PSIsContainer) { 'directory' } else { (Get-FileHash -LiteralPath $item.FullName).Hash }))
+            }
+        }
         $junitPath = Join-Path $tempRoot 'pester-junit.xml'
         $outputHtmlPath = Join-Path $tempRoot 'assessment.html'
         $EnableApprovedDrift = $false
@@ -89,16 +150,24 @@ Describe 'Release compatibility' {
             . $invokeBlock
             if ($isContainer) {
                 $assessmentEvidence = Get-MaesterAssessmentEvidence -Output $maesterOutput -JunitPath $junitPath -TestsPath $testsPath -ReportPath $outputHtmlPath
+                if ($EnableCustomTests) {
+                    $customEvidence = Get-MaesterCustomEvidence $customPackage $maesterOutput $testsPath
+                }
             }
         } catch { $failure = $_.Exception.Message }
         if ([Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process') -cne 'unapproved-inherited-fixture') { throw 'Ambient drift state was not restored.' }
-        if ($mode -eq 'policy') {
-            if ($failure) { throw "Actual 2.3.0 policy result failed the production gate: $failure" }
+        if ($mode -in @('policy','custom')) {
+            if ($failure) { throw "Actual 2.3.0 $mode result failed the production gate: $failure" }
             $counts = $assessmentEvidence.Counts
-            if ($counts.TotalCount -ne 5 -or $counts.PassedCount -ne 1 -or $counts.FailedCount -ne 1 -or $counts.SkippedCount -ne 1 -or $counts.NotRunCount -ne 2 -or $counts.ErrorCount -ne 0) { throw 'Unexpected actual 2.3.0 result accounting.' }
-            $checks.Add([ordered]@{ Mode = $mode; Outcome = 'ExpectedCompletion'; Counts = $counts })
+            $extra = [int]$EnableCustomTests
+            if ($EnableCustomTests -and ($customEvidence.DiscoveredCount -ne 1 -or $customEvidence.ExecutedCount -ne 1 -or
+                ($customEvidence.ExecutedIds -join ',') -cne 'CUSTOM.FIXTURE.1')) { throw 'Unexpected custom test accounting.' }
+            if ($counts.TotalCount -ne (5 + $extra) -or $counts.PassedCount -ne (1 + $extra) -or $counts.FailedCount -ne 1 -or $counts.SkippedCount -ne 1 -or $counts.NotRunCount -ne 2 -or $counts.ErrorCount -ne 0) { throw 'Unexpected actual 2.3.0 result accounting.' }
+            $check = [ordered]@{ Mode = $mode; Outcome = 'ExpectedCompletion'; Counts = $counts }
+            if ($EnableCustomTests) { $check.LockedCustomReadmeSha256 = $lockedReadmeHash; $check.CompositeTestFiles = 520 }
+            $checks.Add($check)
         } else {
-            $expected = switch ($mode) { 'runtime-error' { 'assessment.unclassifiedFailure' }; 'setup-error' { 'assessment.unclassifiedFailure' }; 'core-skipped' { 'assessment.coreNotExecuted' } }
+            $expected = switch ($mode) { 'runtime-error' { 'assessment.unclassifiedFailure' }; 'setup-error' { 'assessment.unclassifiedFailure' }; 'core-skipped' { 'assessment.coreNotExecuted' }; 'custom-runtime-error' { 'assessment.unclassifiedFailure' }; 'custom-accounting-error' { 'custom.resultInventoryMismatch' } }
             if ($failure -cne $expected) { throw "Expected $expected for $mode; got '$failure'." }
             if ($mode -eq 'setup-error' -and ([xml](Get-Content $junitPath -Raw)).testsuites.errors -lt 1) { throw 'Expected real Pester engine errors in JUnit.' }
             $checks.Add([ordered]@{ Mode = $mode; Outcome = 'ExpectedRejection'; Gate = $failure })

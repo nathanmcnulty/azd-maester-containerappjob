@@ -4,11 +4,15 @@ set -eu
 export POWERSHELL_TELEMETRY_OPTOUT=1 DOTNET_CLI_TELEMETRY_OPTOUT=1
 mode=${1:?Expected acr or nonacr mode}
 shift
-if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ "$1" != '-ValidateRuntimeOnly' ]; }; then
-  echo 'Unsupported runner argument.' >&2
-  exit 2
-fi
 case "$mode" in acr|nonacr) ;; *) echo 'Expected acr or nonacr mode.' >&2; exit 2 ;; esac
+case "$#:${1:-}" in
+  0:|1:-ValidateRuntimeOnly) ;;
+  2:-EnableCustomTests)
+    [ "$mode" = acr ] && [ "${#2}" -eq 64 ] || exit 2
+    case "$2" in *[!0-9a-f]*) exit 2 ;; esac
+    ;;
+  *) echo 'Unsupported runner argument.' >&2; exit 2 ;;
+esac
 [ "$(uname -m)" = 'x86_64' ] || { echo 'Expected Linux x64.' >&2; exit 1; }
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 owned_dir=$(mktemp -d "${TMPDIR:-/tmp}/maester-runtime.XXXXXXXX")
@@ -56,5 +60,10 @@ run_child "$engine" -NoLogo -NoProfile -Command "$check_runtime"
 if [ "$mode" = 'nonacr' ]; then
   run_child "$engine" -NoLogo -NoProfile -File "$script_dir/Install-LockedModules.ps1" \
     -LockPath "$script_dir/runtime-packages.lock.json" -PackageDirectory "$script_dir/packages" -DestinationRoot "$owned_dir/modules"
+fi
+if [ "${1:-}" = '-EnableCustomTests' ]; then
+  export TMPDIR="$owned_dir/tmp"
+  mkdir "$TMPDIR"
+  set -- -EnableCustomTests -CustomPackageRoot "$script_dir/custom-package" -CustomManifestSha256 "$2"
 fi
 run_child "$engine" -NoLogo -NoProfile -File "$script_dir/Invoke-MaesterContainerJob.ps1" "$@"

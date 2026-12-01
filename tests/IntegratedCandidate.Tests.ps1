@@ -15,7 +15,7 @@ Describe 'Integrated validation candidate' {
     }
     $staging = New-MaesterRuntimeStaging -ProjectRoot $root -IncludeACR:$ACR
     try {
-      $expected = @('Invoke-MaesterContainerJob.ps1', 'Maester.AssessmentEvidence.psm1', 'Maester.DriftInputs.psm1', 'Maester.DriftRun.psm1', 'Install-LockedModules.ps1', 'Start-MaesterContainerJob.sh', 'runtime-packages.lock.json')
+      $expected = @('Invoke-MaesterContainerJob.ps1', 'Maester.AssessmentEvidence.psm1', 'Maester.DriftInputs.psm1', 'Maester.DriftRun.psm1', 'Maester.CustomTests.psm1', 'Install-LockedModules.ps1', 'Start-MaesterContainerJob.sh', 'runtime-packages.lock.json')
       if (-not $ACR) {
         $expected += 'powershell-7.6.6-linux-x64.tar.gz'
         $lock = Get-Content (Join-Path $root 'runtime-packages.lock.json') -Raw | ConvertFrom-Json

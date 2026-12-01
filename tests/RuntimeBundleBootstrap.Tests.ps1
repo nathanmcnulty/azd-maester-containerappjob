@@ -20,7 +20,7 @@ public class RuntimeBundleHandler : HttpMessageHandler {
     param([string]$Path, [string]$Extra, [string]$Omit, [switch]$Duplicate, [switch]$Symlink)
     $archive = [IO.Compression.ZipFile]::Open($Path, [IO.Compression.ZipArchiveMode]::Create)
     try {
-      $names = @('Invoke-MaesterContainerJob.ps1','Maester.AssessmentEvidence.psm1','Maester.DriftInputs.psm1','Maester.DriftRun.psm1','Install-LockedModules.ps1','Start-MaesterContainerJob.sh','runtime-packages.lock.json','powershell-7.6.6-linux-x64.tar.gz','packages/Test.Module.1.0.0.nupkg')
+      $names = @('Invoke-MaesterContainerJob.ps1','Maester.AssessmentEvidence.psm1','Maester.DriftInputs.psm1','Maester.DriftRun.psm1', 'Maester.CustomTests.psm1','Install-LockedModules.ps1','Start-MaesterContainerJob.sh','runtime-packages.lock.json','powershell-7.6.6-linux-x64.tar.gz','packages/Test.Module.1.0.0.nupkg')
       if ($Extra) { $names += $Extra }
       if ($Duplicate) { $names += 'Start-MaesterContainerJob.sh' }
       foreach ($name in $names) {

@@ -135,6 +135,8 @@ See [keyless delivery and migration gates](docs/keyless-runtime-migration.md). E
 
 ## Runtime behavior
 
+[Reviewed custom test packages](docs/custom-test-packages.md) can be explicitly selected in a digest-pinned ACR image. Ordinary runs use the locked built-in suite.
+
 Configuration drift is disabled by default in this host. The runner excludes the
 locked Maester drift suite and clears `MAESTER_FOLDER_DRIFT` for ordinary runs,
 restoring its prior process value afterward even on failure. A manual operator

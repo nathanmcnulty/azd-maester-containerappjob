@@ -25,7 +25,7 @@ function Expand-MaesterRuntimeBundle {
   # Call only after the whole archive has matched the externally pinned digest.
   $zip = [IO.Compression.ZipFile]::OpenRead($ArchivePath)
   try {
-    $rootFiles = @('Invoke-MaesterContainerJob.ps1', 'Maester.AssessmentEvidence.psm1', 'Maester.DriftInputs.psm1', 'Maester.DriftRun.psm1', 'Install-LockedModules.ps1', 'Start-MaesterContainerJob.sh', 'runtime-packages.lock.json', 'powershell-7.6.6-linux-x64.tar.gz')
+    $rootFiles = @('Invoke-MaesterContainerJob.ps1', 'Maester.AssessmentEvidence.psm1', 'Maester.DriftInputs.psm1', 'Maester.DriftRun.psm1', 'Maester.CustomTests.psm1', 'Install-LockedModules.ps1', 'Start-MaesterContainerJob.sh', 'runtime-packages.lock.json', 'powershell-7.6.6-linux-x64.tar.gz')
     $lockEntries = @($zip.Entries | Where-Object { $_.FullName -ceq 'runtime-packages.lock.json' })
     if ($lockEntries.Count -ne 1 -or $lockEntries[0].Length -gt 65536) { throw 'Invalid runtime lock entry.' }
     $lockStream = $lockEntries[0].Open(); $lockMemory = [IO.MemoryStream]::new()
