@@ -32,9 +32,16 @@ Run the fixture in a network-disabled environment if available. The pilot
 uses local artifacts, builds two private bundles with the production staging
 and ZIP code, checks byte identity, expands using the production allowlist,
 and runs the launcher with `-ValidateRuntimeOnly` before authentication. It
-runs the mixed-engine fixture in a fresh subprocess with explicit locked module
-imports. The candidate lock lives in scratch space. The emitted ZIP digest
-identifies the inputs and runner at this revision.
+rechecks the unpacked bundle's PowerShell archive against the pinned SHA-256
+and uses that engine to install the locked modules and run both assessments.
+Each assessment starts in a fresh process with its own scratch HOME and XDG
+directories and a module path limited to the staged modules and bundled engine
+modules. Each process reports and checks its executable path, PowerShell
+version, and loaded Maester and Pester identities. The second assessment moves
+Pester outside the module path and verifies that it cannot be discovered. Set
+`TMPDIR` to a writable directory with enough space for bundle staging and
+extraction if the system temporary directory is small. The emitted ZIP digest
+identifies the bundle inputs and runner at this revision.
 
 ## Findings and promotion gates
 
@@ -79,7 +86,10 @@ identifies the inputs and runner at this revision.
   rows, HTML, Markdown and combined JUnit. The 2.3 gate rejects 3.0 by version
   and expects Pester XML root counters (`errors`, `disabled`) absent from the
   3.0 JUnit fixture. The new JUnit counts the synthetic native runtime exception as skipped,
-  while JSON records it as an error. Use typed JSON rows, diagnostics, execution identity
+  while JSON records it as an error. When Pester is unavailable, both affected
+  test IDs report `Error` with format `Pester` and reason `PesterNotAvailable`
+  in pass-through and JSON. JUnit maps both to failures, and native tests
+  continue to run. Use typed JSON rows, diagnostics, execution identity
   and result-to-report binding in a separate 3.0 validator. Reconcile JUnit
   against this schema, verify the two core IDs and their source, and regression
   test stream, discovery, runtime, mixed-engine, skip and partial-coverage

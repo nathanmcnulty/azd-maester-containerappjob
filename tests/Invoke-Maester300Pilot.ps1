@@ -10,8 +10,7 @@ $project = Split-Path $PSScriptRoot -Parent
 Import-Module "$project/scripts/Maester-RuntimeFiles.psm1" -Force
 . "$project/scripts/Get-MaesterRuntimeBundle.ps1"
 
-$root = Join-Path ([IO.Path]::GetTempPath()) ('maester-300-pilot-' + [guid]::NewGuid().ToString('N'))
-$null = New-Item -ItemType Directory -Path $root
+$root = [IO.Directory]::CreateTempSubdirectory('maester-300-pilot-').FullName
 $stages = @()
 try {
   $candidate = "$root/candidate"
@@ -42,20 +41,52 @@ try {
 
   # A deliberately narrow production entry point returns before authentication.
   $receipt = @(& /bin/sh "$runtime/Start-MaesterContainerJob.sh" nonacr -ValidateRuntimeOnly)
-  if ($LASTEXITCODE -ne 0) { throw 'Candidate bootstrap failed.' }
+  if ($LASTEXITCODE -ne 0) { throw "Candidate runtime-only bootstrap failed (exit $LASTEXITCODE)." }
   $text = $receipt -join "`n"
   $start = $text.IndexOf("{`n")
-  if ($start -lt 0) { throw 'Runtime receipt missing.' }
+  if ($start -lt 0) { throw "Runtime receipt missing from bootstrap output: $text" }
   $identity = $text.Substring($start) | ConvertFrom-Json
   if ($identity.validation -cne 'runtime-only' -or $identity.modules.Maester -cne '3.0.0') {
-    throw 'Unexpected candidate runtime receipt.'
+    throw "Unexpected candidate runtime receipt: $text"
   }
   $identity | ConvertTo-Json -Depth 4 | Write-Output
 
+  # Execute the engine from the unpacked bundle after rechecking its pinned archive.
+  $bundledArchive = "$runtime/powershell-7.6.6-linux-x64.tar.gz"
+  $archiveHash = (Get-FileHash -LiteralPath $bundledArchive -Algorithm SHA256).Hash
+  if ($archiveHash -cne 'DDBC4A2D113BBD46D283CFEDCBCD117A70CAEFD7673F41F2B4E0000BADF103BC') {
+    throw "Bundled PowerShell archive SHA-256 mismatch: $archiveHash"
+  }
+  Write-Output "Verified assessment PowerShell archive SHA-256: $archiveHash"
+  $engineRoot = "$root/engine"
+  $engine = "$engineRoot/pwsh"
   $modules = "$root/modules"
-  & "$runtime/Install-LockedModules.ps1" -LockPath "$runtime/runtime-packages.lock.json" -PackageDirectory "$runtime/packages" -DestinationRoot $modules
-  & "$PSHOME/pwsh" -NoLogo -NoProfile -NonInteractive -File "$PSScriptRoot/fixtures/Invoke-Maester300Assessment.ps1" -ModuleRoot $modules -Workspace $root
-  if ($LASTEXITCODE -ne 0) { throw 'Candidate assessment fixture failed.' }
+  $null = New-Item -ItemType Directory -Path $engineRoot,$modules
+  & /usr/bin/tar --extract --gzip --no-same-owner --no-same-permissions --file $bundledArchive --directory $engineRoot
+  if ($LASTEXITCODE -ne 0) { throw "Bundled engine extraction failed (exit $LASTEXITCODE)." }
+  & /usr/bin/chmod +x $engine
+  if ($LASTEXITCODE -ne 0) { throw "Could not make bundled engine executable (exit $LASTEXITCODE)." }
+
+  foreach ($scenario in 'Mixed','MissingPester') {
+    $workspace = "$root/$scenario"
+    $null = New-Item -ItemType Directory -Path @("$workspace/home","$workspace/cache","$workspace/config","$workspace/data","$workspace/state","$workspace/runtime","$workspace/tmp")
+    $environment = @(
+      '-i', 'PATH=/usr/bin:/bin', "HOME=$workspace/home", "XDG_CACHE_HOME=$workspace/cache",
+      "XDG_CONFIG_HOME=$workspace/config", "XDG_DATA_HOME=$workspace/data", "XDG_STATE_HOME=$workspace/state",
+      "XDG_RUNTIME_DIR=$workspace/runtime", "TMPDIR=$workspace/tmp",
+      "PSModulePath=${modules}:$engineRoot/Modules", 'POWERSHELL_TELEMETRY_OPTOUT=1', 'DOTNET_CLI_TELEMETRY_OPTOUT=1'
+    )
+    $launch = @($engine, '-NoLogo', '-NoProfile', '-NonInteractive', '-File')
+    if ($scenario -ceq 'Mixed') {
+      & /usr/bin/env @environment @launch "$runtime/Install-LockedModules.ps1" -LockPath "$runtime/runtime-packages.lock.json" -PackageDirectory "$runtime/packages" -DestinationRoot $modules
+      if ($LASTEXITCODE -ne 0) { throw "Candidate module installation failed (exit $LASTEXITCODE)." }
+    }
+    else {
+      Move-Item -LiteralPath "$modules/Pester" -Destination "$root/undiscoverable-pester"
+    }
+    & /usr/bin/env @environment @launch "$PSScriptRoot/fixtures/Invoke-Maester300Assessment.ps1" -Engine $engine -ModuleRoot $modules -Workspace $workspace -Scenario $scenario
+    if ($LASTEXITCODE -ne 0) { throw "Candidate assessment fixture $scenario failed (exit $LASTEXITCODE)." }
+  }
 }
 finally {
   foreach ($path in ($stages + $root)) {
