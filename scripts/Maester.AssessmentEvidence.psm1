@@ -214,8 +214,8 @@ function Assert-MaesterValidationReceipt {
   catch { throw 'validation.receiptInvalidOrMismatched' }
 }
 
-function ConvertFrom-Maester300Result {
-  param($Result, [string]$RunId)
+function Get-Maester300ResultCounts {
+  param($Result, [string]$RunId, [string[]]$ExpectedTenantIds)
 
   $equals = [StringComparer]::Ordinal
   $objectType = [System.Management.Automation.PSCustomObject]
@@ -225,26 +225,51 @@ function ConvertFrom-Maester300Result {
       $Result.Tests -isnot [array] -or $Result.Tests.Rank -ne 1) {
     throw 'assessment.v3.invalidShape'
   }
-  foreach ($field in 'SchemaVersion','CatalogVersion','EndOfJson') {
+  foreach ($field in 'SchemaVersion','CatalogVersion','EndOfJson','Result','TenantId') {
     if ($Result.$field -isnot [string]) { throw 'assessment.v3.invalidMetadata' }
   }
   if (-not $equals.Equals($Result.SchemaVersion, '2.1') -or -not $equals.Equals($Result.CatalogVersion, '3.0.0') -or
-      -not $equals.Equals($Result.EndOfJson, 'EndOfJson') -or $Result.Selection.DryRun -isnot [bool] -or
+      -not $equals.Equals($Result.EndOfJson, 'EndOfJson') -or
+      (-not $equals.Equals($Result.Result, 'Passed') -and -not $equals.Equals($Result.Result, 'Failed')) -or
+      $Result.Selection.DryRun -isnot [bool] -or
       $Result.Selection.DryRun -or $Result.ExecutedAt -isnot [datetime] -or
       $Result.RunMetadata.RunId -isnot [string] -or -not $equals.Equals($Result.RunMetadata.RunId, $RunId)) {
     throw 'assessment.v3.invalidMetadata'
   }
 
+  $tenantGuid = [guid]::Empty
+  $hasTenant = $Result.TenantId.Length -eq 36 -and
+    [guid]::TryParseExact($Result.TenantId, 'D', [ref]$tenantGuid) -and $tenantGuid -ne [guid]::Empty
+  if (-not $hasTenant -and -not $equals.Equals($Result.TenantId, 'TenantId (not connected to Graph)')) {
+    throw 'assessment.v3.invalidTenant'
+  }
+  $contextTenantIds = foreach ($name in 'MgContext','TenantContext') {
+    $context = $Result.PSObject.Properties[$name]
+    if ($context -and $null -ne $context.Value) {
+      $idProperty = $context.Value.PSObject.Properties['TenantId']
+      if ($context.Value.GetType() -ne $objectType -or -not $idProperty) { throw 'assessment.v3.invalidTenant' }
+      ,$idProperty.Value
+    }
+  }
+  foreach ($id in @($ExpectedTenantIds) + @($contextTenantIds)) {
+    if ($null -eq $id -or $equals.Equals($id, '')) { continue }
+    $expectedGuid = [guid]::Empty
+    if (-not $hasTenant -or $id -isnot [string] -or $id.Length -ne 36 -or
+        -not [guid]::TryParseExact($id, 'D', [ref]$expectedGuid) -or $expectedGuid -ne $tenantGuid) {
+      throw 'assessment.v3.tenantMismatch'
+    }
+  }
+
   $counts = [ordered]@{ PassedCount = 0; FailedCount = 0; InvestigateCount = 0; SkippedCount = 0; NotRunCount = 0; ErrorCount = 0; TotalCount = $Result.Tests.Length }
   $states = [Collections.Generic.HashSet[string]]::new([string[]]@('Passed','Failed','Investigate','Skipped','NotRun','Error'), $equals)
-  $rows = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+  $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
   foreach ($row in $Result.Tests) {
     if ($null -eq $row -or $row.GetType() -ne $objectType) { throw 'assessment.v3.invalidShape' }
     foreach ($field in 'Id','Format','Result','Block','Name') {
       if ($row.$field -isnot [string] -or [string]::IsNullOrWhiteSpace($row.$field)) { throw 'assessment.v3.invalidRow' }
     }
     if ((-not $equals.Equals($row.Format, 'Native') -and -not $equals.Equals($row.Format, 'Pester')) -or
-        -not $states.Contains($row.Result) -or -not $rows.TryAdd($row.Id, $row)) {
+        -not $states.Contains($row.Result) -or -not $ids.Add($row.Id)) {
       throw 'assessment.v3.invalidRow'
     }
     foreach ($field in 'ReasonCode','ReasonDetail') {
@@ -265,84 +290,17 @@ function ConvertFrom-Maester300Result {
     throw 'assessment.v3.noExecutedControls'
   }
 
-  [pscustomobject]@{ Counts = $counts; Rows = $rows; OrderedRows = $Result.Tests; ExecutedAt = $Result.ExecutedAt.ToUniversalTime() }
+  $counts
 }
 
-function Assert-Maester300ResultAgreement {
-  param($Expected, $Actual)
+function Assert-Maester300Artifact {
+  param([string]$Path, [string]$ExpectedHash, [string]$Failure)
 
-  if ($Expected.ExecutedAt -ne $Actual.ExecutedAt -or $Expected.Rows.Count -ne $Actual.Rows.Count) {
-    throw 'assessment.v3.resultMismatch'
-  }
-  foreach ($row in $Actual.Rows.Values) {
-    $expectedRow = $null
-    if (-not $Expected.Rows.TryGetValue($row.Id, [ref]$expectedRow)) { throw 'assessment.v3.resultMismatch' }
-    foreach ($field in 'Id','Format','Result','ReasonCode','ReasonDetail','Block','Name') {
-      if (-not [StringComparer]::Ordinal.Equals($expectedRow.$field, $row.$field)) { throw 'assessment.v3.resultMismatch' }
-    }
-  }
-}
-
-function Assert-Maester300JUnit {
-  param([string]$Path, $Result)
-
-  $xml = [xml]::new()
-  $reader = [Xml.XmlReader]::Create($Path) # DTDs are prohibited by default.
-  try { $xml.Load($reader) } finally { $reader.Dispose() }
-  $root = $xml.DocumentElement
-  $equals = [StringComparer]::Ordinal
-  if (-not $root -or -not $equals.Equals($root.get_Name(), 'testsuites') -or
-      $root.get_NamespaceURI() -or -not $equals.Equals($root.GetAttribute('name'), 'Maester')) {
-    throw 'assessment.v3.invalidJUnit'
-  }
-  $cases = [Collections.Generic.Dictionary[string,Collections.Generic.Queue[string]]]::new([StringComparer]::Ordinal)
-  foreach ($suite in $root.SelectNodes('*')) {
-    if (-not $equals.Equals($suite.get_Name(), 'testsuite') -or $suite.get_NamespaceURI()) { throw 'assessment.v3.invalidJUnit' }
-    foreach ($case in $suite.SelectNodes('*')) {
-      $outcome = $case.SelectSingleNode('*')
-      if (-not $equals.Equals($case.get_Name(), 'testcase') -or $case.get_NamespaceURI() -or $case.SelectNodes('*').Count -gt 1 -or
-          ($outcome -and ($outcome.get_NamespaceURI() -or
-            (-not $equals.Equals($outcome.get_Name(), 'failure') -and -not $equals.Equals($outcome.get_Name(), 'skipped')))) -or
-          -not $equals.Equals($suite.GetAttribute('name'), $case.GetAttribute('classname'))) {
-        throw 'assessment.v3.invalidJUnit'
-      }
-      $key = $case.GetAttribute('classname') + [char]0 + $case.GetAttribute('name')
-      if (-not $cases.ContainsKey($key)) { $cases[$key] = [Collections.Generic.Queue[string]]::new() }
-      $cases[$key].Enqueue($(if ($outcome) { $outcome.get_Name() } else { 'pass' }))
-    }
-  }
-  foreach ($element in @($root) + @($root.SelectNodes('testsuite'))) {
-    $counts = @{
-      tests = $element.SelectNodes('.//testcase').Count
-      failures = $element.SelectNodes('.//testcase/failure').Count
-      skipped = $element.SelectNodes('.//testcase/skipped').Count
-    }
-    foreach ($name in $counts.Keys) {
-      if (-not $equals.Equals($element.GetAttribute($name), $counts[$name].ToString([cultureinfo]::InvariantCulture)) -or
-          $element.HasAttribute('errors') -or $element.HasAttribute('disabled')) { throw 'assessment.v3.invalidJUnit' }
-    }
-  }
-
-  # Maester's XML writer strips XML 1.0-invalid characters from case names.
-  $invalidXmlChars = '[^\x09\x0A\x0D\x20-\uD7FF\uE000-\uFFFD\uD800-\uDFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]'
-  foreach ($row in $Result.OrderedRows) {
-    if ($equals.Equals($row.Result, 'NotRun')) { continue }
-    $block = [regex]::Replace($row.Block, $invalidXmlChars, '')
-    $name = [regex]::Replace("$($row.Block).$($row.Name)", $invalidXmlChars, '')
-    $key = $block + [char]0 + $name
-    if (-not $cases.ContainsKey($key) -or -not $cases[$key].Count) { throw 'assessment.v3.junitMismatch' }
-    $actual = $cases[$key].Dequeue()
-    $expected = switch -CaseSensitive ($row.Result) {
-      'Passed' { 'pass' }
-      'Failed' { 'failure' }
-      'Skipped' { 'skipped' }
-    }
-    # Investigate can project to any JUnit outcome depending on the native return value.
-    if ($expected -and -not $equals.Equals($actual, $expected)) { throw 'assessment.v3.junitMismatch' }
-  }
-  if ($root.SelectNodes('testsuite/testcase').Count -ne ($Result.Counts.TotalCount - $Result.Counts.NotRunCount)) {
-    throw 'assessment.v3.junitMismatch'
-  }
+  $file = Get-Item -LiteralPath $Path
+  if ($file -isnot [IO.FileInfo] -or $file.LinkType -or $file.Length -le 0) { throw 'assessment.v3.invalidReportFile' }
+  $hash = (Get-FileHash -LiteralPath $Path).Hash
+  if (-not [StringComparer]::OrdinalIgnoreCase.Equals($hash, $ExpectedHash)) { throw $Failure }
+  $hash.ToLowerInvariant()
 }
 
 function Get-Maester300AssessmentEvidence {
@@ -351,39 +309,73 @@ function Get-Maester300AssessmentEvidence {
     [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Output,
     [Parameter(Mandatory)][string]$RunId,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [Parameter(Mandatory)][string]$JunitPath
+    [Parameter(Mandatory)][string]$JunitPath,
+    [string[]]$ExpectedTenantIds
   )
   $ErrorActionPreference = 'Stop'
   if ($Output.Count -ne 1 -or $Output[0] -is [Management.Automation.ErrorRecord]) { throw 'assessment.v3.unexpectedOutput' }
   # Check typed execution errors before considering JUnit, which may record them as skips.
-  $result = ConvertFrom-Maester300Result $Output[0] $RunId
+  $result = $Output[0]
+  $counts = Get-Maester300ResultCounts $result $RunId $ExpectedTenantIds
   $jsonPath = Join-Path $OutputDirectory 'assessment.json'
   $reportPath = Join-Path $OutputDirectory 'assessment.html'
-  foreach ($path in $jsonPath, $reportPath, $JunitPath) {
-    $file = Get-Item -LiteralPath $path
-    if ($file -isnot [IO.FileInfo] -or $file.LinkType -or $file.Length -le 0) { throw 'assessment.v3.invalidReportFile' }
+  $equals = [StringComparer]::Ordinal
+  $outputFiles = $result.PSObject.Properties['OutputFiles']
+  if (-not $outputFiles -or $null -eq $outputFiles.Value -or $outputFiles.Value.GetType() -ne [System.Management.Automation.PSCustomObject] -or
+      $result.PSObject.Properties['Tenants'] -or $result.PSObject.Properties['Attachments']) {
+    throw 'assessment.v3.invalidReportIdentity'
   }
-  $json = ConvertFrom-Json -InputObject (Get-Content -LiteralPath $jsonPath -Raw) -NoEnumerate -DateKind Utc
-  Assert-Maester300ResultAgreement $result (ConvertFrom-Maester300Result $json $RunId)
+  $expectedFiles = @{
+    OutputFolder = $OutputDirectory; OutputFolderFileName = 'assessment'
+    OutputJsonFile = $jsonPath; OutputHtmlFile = $reportPath
+  }
+  foreach ($name in $expectedFiles.Keys) {
+    $field = $outputFiles.Value.PSObject.Properties[$name]
+    if (-not $field -or $field.Value -isnot [string] -or -not $equals.Equals($field.Value, $expectedFiles[$name])) {
+      throw 'assessment.v3.invalidReportIdentity'
+    }
+  }
 
-  $html = Get-Content -LiteralPath $reportPath -Raw
-  $payload = [regex]::Matches($html, '<script type="application/octet-stream" id="maester-report-data" data-encoding="gzip\+base64">([A-Za-z0-9+/=]+)</script>')
-  if ($payload.Count -ne 1 -or [regex]::Matches($html, 'id="maester-report-data"').Count -ne 1) {
-    throw 'assessment.v3.invalidHtml'
+  # Bind the exact exports to the typed run. Maester 3.0.0 writes UTF-8 without a BOM and
+  # appends one newline via Out-File. Its unredacted JSON uses ConvertTo-Json at depth 5.
+  $json = ConvertTo-Json -InputObject $result -Depth 5 -WarningAction SilentlyContinue
+  $jsonHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
+      [Text.Encoding]::UTF8.GetBytes($json + [Environment]::NewLine)))
+  $jsonHash = Assert-Maester300Artifact $jsonPath $jsonHash 'assessment.v3.jsonMismatch'
+
+  # The pinned template has one report-data element, in the body after #root. The renderer
+  # reads that element with getElementById and textContent. The package replaces only that
+  # element and its Base64 payload cannot open or close a tag. Exact byte agreement with the
+  # trusted rendering rules out other elements, attributes, encodings and parser contexts.
+  $maester = Get-Module -Name Maester
+  if (@($maester).Count -ne 1 -or $maester.Version -ne [version]'3.0.0' -or
+      (Get-FileHash -LiteralPath (Join-Path $maester.ModuleBase 'assets/ReportTemplate.html')).Hash -cne
+      '7ADAC152B617DEDE727DD268D45A887F13AAA21E410911FEBE2F09C109B05F22') {
+    throw 'assessment.v3.invalidReportTemplate'
   }
-  $buffer = [IO.MemoryStream]::new([Convert]::FromBase64String($payload[0].Groups[1].Value))
-  $gzip = [IO.Compression.GZipStream]::new($buffer, [IO.Compression.CompressionMode]::Decompress)
-  $reader = [IO.StreamReader]::new($gzip)
-  try { $embedded = ConvertFrom-Json -InputObject ($reader.ReadToEnd()) -NoEnumerate -DateKind Utc }
-  finally { $reader.Dispose() }
-  Assert-Maester300ResultAgreement $result (ConvertFrom-Maester300Result $embedded $RunId)
-  Assert-Maester300JUnit $JunitPath $result
+  $html = Maester\Get-MtHtmlReport -MaesterResults $result -RedactUserIdentity None
+  $htmlHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
+      [Text.Encoding]::UTF8.GetBytes($html + [Environment]::NewLine)))
+  $htmlHash = Assert-Maester300Artifact $reportPath $htmlHash 'assessment.v3.htmlMismatch'
+
+  # Reuse the pinned writer in the same Maester session. Investigate outcome depends on
+  # the native return value retained by this session. The writer also owns XML sanitation,
+  # per-case duration rounding and the failure and skip message fallback rules.
+  $expectedJunitPath = Join-Path $OutputDirectory ([IO.Path]::GetRandomFileName())
+  try {
+    & $maester {
+      param($Result, $Path)
+      Export-MtTestResultXml -MaesterResults $Result -Path $Path -Format JUnitXml -ErrorAction Stop
+    } $result $expectedJunitPath
+    $junitHash = Assert-Maester300Artifact $JunitPath (Get-FileHash -LiteralPath $expectedJunitPath).Hash 'assessment.v3.junitMismatch'
+  }
+  finally {
+    if (Test-Path -LiteralPath $expectedJunitPath) { Remove-Item -LiteralPath $expectedJunitPath -Force }
+  }
 
   [ordered]@{
-    Outcome = 'Completed'; Counts = $result.Counts; RunId = $RunId
-    ReportSha256 = (Get-FileHash -LiteralPath $reportPath).Hash.ToLowerInvariant()
-    JsonSha256 = (Get-FileHash -LiteralPath $jsonPath).Hash.ToLowerInvariant()
-    JunitSha256 = (Get-FileHash -LiteralPath $JunitPath).Hash.ToLowerInvariant()
+    Outcome = 'Completed'; Counts = $counts; RunId = $RunId
+    ReportSha256 = $htmlHash; JsonSha256 = $jsonHash; JunitSha256 = $junitHash
   }
 }
 

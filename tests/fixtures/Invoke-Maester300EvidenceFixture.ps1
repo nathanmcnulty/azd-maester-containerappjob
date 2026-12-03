@@ -80,7 +80,10 @@ function Test-EvidenceInvestigate {
 foreach ($id in 'GATE.1001','GATE.1002','GATE.1006') { 'Offline evidence control' | Set-Content -LiteralPath "$tests/Test.$id.md" }
 @'
 Describe 'Compatibility' {
-  It 'GATE.1003: Pester pass' { 42 | Should -Be 42 }
+  It 'GATE.1003: Pester pass' {
+    if ($env:MAESTER_EVIDENCE_FIXTURE_SLOW -eq '1') { Start-Sleep -Milliseconds 500 }
+    42 | Should -Be 42
+  }
   It 'GATE.1004: Pester policy finding' { 42 | Should -Be 7 }
   It 'GATE.1005: Pester skip' -Skip {}
 }
@@ -91,9 +94,20 @@ $env:CONTAINER_APP_JOB_EXECUTION_NAME = 'offline-execution'
 $env:STORAGE_ACCOUNT_NAME = 'offline'
 $env:WEB_APP_NAME = 'offline'
 $env:WEB_APP_RESOURCE_GROUP_NAME = 'offline'
-$state = @{ Uploads = [Collections.Generic.List[string]]::new(); Auth = 0; Receipt = $null; Mode = '' }
+$state = @{
+  Uploads = [Collections.Generic.List[string]]::new()
+  PublishedHashes = [Collections.Generic.List[string]]::new()
+  Auth = 0; Receipt = $null; Mode = ''; InPackage = $false
+}
+$fixtureTenant = '19620426-7374-4a86-bbae-58e8871726cc'
+$dataElement = [regex]'<script type="application/octet-stream" id="maester-report-data" data-encoding="gzip\+base64">([A-Za-z0-9+/=]+)</script>'
 function Connect-AzAccount { [CmdletBinding()] param([switch]$Identity) $state.Auth++ }
-function Get-MgContext {}
+function Get-MgContext {
+  if (-not $state.InPackage -and $state.Mode -ceq 'graph-tenant-mismatch') { [pscustomobject]@{ TenantId = $fixtureTenant } }
+}
+function Get-AzContext {
+  if ($state.Mode -ceq 'azure-tenant-mismatch') { [pscustomobject]@{ Tenant = @{ Id = $fixtureTenant } } }
+}
 function Connect-MgGraph { [CmdletBinding()] param([switch]$Identity,[switch]$NoWelcome) $state.Auth++ }
 function Get-AzAccessToken {
   param($ResourceUrl, [switch]$AsSecureString)
@@ -105,7 +119,41 @@ function Invoke-RestMethod {
   if ($Method -ne 'Put' -or ($Uri -notlike 'https://offline.blob.core.windows.net/*' -and
       $Uri -cne 'https://offline.scm.azurewebsites.net/api/vfs/site/wwwroot/index.html')) { throw 'Unexpected transport.' }
   $state.Uploads.Add($Uri)
-  if ($Uri -like '*/validation-receipts/*') { $state.Receipt = Get-Content -LiteralPath $InFile -Raw | ConvertFrom-Json }
+  if ($Uri -like '*/validation-receipts/*') {
+    $state.Receipt = Get-Content -LiteralPath $InFile -Raw | ConvertFrom-Json
+  } elseif ($ContentType -ceq 'application/gzip') {
+    $gzip = [IO.Compression.GZipStream]::new([IO.File]::OpenRead($InFile), [IO.Compression.CompressionMode]::Decompress)
+    try { $state.PublishedHashes.Add([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($gzip))) }
+    finally { $gzip.Dispose() }
+  } else {
+    $state.PublishedHashes.Add((Get-FileHash -LiteralPath $InFile).Hash)
+  }
+}
+
+function Edit-FixtureReportField {
+  param([string]$Json, [string]$Name, [string]$OldValue, [string]$NewValue)
+
+  $field = [regex]('("' + $Name + '":\s*")' + [regex]::Escape($OldValue) + '"')
+  if (-not $field.IsMatch($Json)) { throw "Missing $Name in fixture report." }
+  $field.Replace($Json, ('${1}' + $NewValue + '"'), 1)
+}
+
+function Edit-FixtureHtmlField {
+  param([string]$Html, [string]$Name, [string]$OldValue, [string]$NewValue)
+
+  $element = $dataElement.Match($Html)
+  if (-not $element.Success) { throw 'Missing package HTML data element.' }
+  $payload = $element.Groups[1]
+  $buffer = [IO.MemoryStream]::new([Convert]::FromBase64String($payload.Value))
+  $reader = [IO.StreamReader]::new([IO.Compression.GZipStream]::new($buffer, [IO.Compression.CompressionMode]::Decompress))
+  try { $json = Edit-FixtureReportField ($reader.ReadToEnd()) $Name $OldValue $NewValue }
+  finally { $reader.Dispose() }
+  $buffer = [IO.MemoryStream]::new()
+  $gzip = [IO.Compression.GZipStream]::new($buffer, [IO.Compression.CompressionLevel]::SmallestSize, $true)
+  try { $gzip.Write([Text.Encoding]::UTF8.GetBytes($json)) }
+  finally { $gzip.Dispose() }
+  try { $Html.Remove($payload.Index, $payload.Length).Insert($payload.Index, [Convert]::ToBase64String($buffer.ToArray())) }
+  finally { $buffer.Dispose() }
 }
 
 function Invoke-Maester {
@@ -121,14 +169,19 @@ function Invoke-Maester {
   $parameters = @{} + $PSBoundParameters
   $parameters.Path = $tests
   $parameters.ExcludeTestId = @('GATE.1002')
-  if ($state.Mode -eq 'clean') { $parameters.ExcludeTestId += 'GATE.1004' }
+  if ($state.Mode -eq 'clean') { $parameters.ExcludeTestId += 'GATE.1004','GATE.1006' }
   if ($state.Mode -eq 'native-error') { $parameters.ExcludeTestId = @() }
   if ($state.Mode -eq 'no-executed') { $parameters.ExcludeTestId += 'GATE.1001','GATE.1003','GATE.1004','GATE.1006' }
   Protect-MaesterTransport
-  $result = Maester\Invoke-Maester @parameters -SkipBuiltIn -NoLogo -OutputMode Plain
+  $env:MAESTER_EVIDENCE_FIXTURE_SLOW = if ($state.Mode -ceq 'stale-junit') { '1' } else { '0' }
+  $state.InPackage = $true
+  try { $result = Maester\Invoke-Maester @parameters -SkipBuiltIn -NoLogo -OutputMode Plain }
+  finally { $state.InPackage = $false }
   $jsonPath = Join-Path $OutputFolder 'assessment.json'
+  $htmlPath = Join-Path $OutputFolder 'assessment.html'
+  $junitPath = $PesterConfiguration.TestResult.OutputPath.Value
 
-  switch ($state.Mode) {
+  switch -Wildcard ($state.Mode) {
     'native-error' {
       $row = $result.Tests | Where-Object Id -CEQ 'GATE.1002'
       [xml]$xml = Get-Content -LiteralPath $PesterConfiguration.TestResult.OutputPath.Value -Raw
@@ -148,6 +201,25 @@ function Invoke-Maester {
     'row-array' { $result.Tests[0] = @($result.Tests[0]) }
     'ordinal-variant' { $result.Tests[0].Format += [char]0 }
     'dry-run' { $result.Selection.DryRun = $true }
+    'invalid-root-result' { $result.Result = @($result.Result) }
+    'invalid-tenant' { $result.TenantId = 'not-a-tenant' }
+    'wrong-report-path' { $result.OutputFiles.OutputHtmlFile = Join-Path $OutputFolder 'other.html' }
+    'json-tenant-mismatch' {
+      $json = Edit-FixtureReportField (Get-Content -LiteralPath $jsonPath -Raw) TenantId $result.TenantId $fixtureTenant
+      [IO.File]::WriteAllText($jsonPath, $json)
+    }
+    'json-result-mismatch' {
+      $json = Edit-FixtureReportField (Get-Content -LiteralPath $jsonPath -Raw) Result Failed Passed
+      [IO.File]::WriteAllText($jsonPath, $json)
+    }
+    'html-tenant-mismatch' {
+      $html = Edit-FixtureHtmlField (Get-Content -LiteralPath $htmlPath -Raw) TenantId $result.TenantId $fixtureTenant
+      [IO.File]::WriteAllText($htmlPath, $html)
+    }
+    'html-result-mismatch' {
+      $html = Edit-FixtureHtmlField (Get-Content -LiteralPath $htmlPath -Raw) Result Failed Passed
+      [IO.File]::WriteAllText($htmlPath, $html)
+    }
     'bad-run-id' { $result.RunMetadata.RunId = @($result.RunMetadata.RunId) }
     'json-array' {
       $json = Get-Content -LiteralPath $jsonPath -Raw | ConvertFrom-Json
@@ -164,16 +236,76 @@ function Invoke-Maester {
       $json | ConvertTo-Json -Depth 30 -WarningAction SilentlyContinue | Set-Content -LiteralPath $jsonPath
     }
     'stale-html' {
-      Set-Content -LiteralPath (Join-Path $OutputFolder 'assessment.html') $state.Html
+      [IO.File]::WriteAllText($htmlPath, $state.Html)
+    }
+    'html-stale-first-*' {
+      $html = Get-Content -LiteralPath $htmlPath -Raw
+      $freshElement = $dataElement.Match($html)
+      $staleElement = ($dataElement.Match($state.Html)).Value
+      if (-not $freshElement.Success -or -not $staleElement -or $staleElement -ceq $freshElement.Value) {
+        throw 'Expected two genuine payloads from distinct Maester runs.'
+      }
+      $staleOpening = switch -Exact ($state.Mode) {
+        'html-stale-first-single-quote' { "id='maester-report-data'" }
+        'html-stale-first-unquoted' { 'id=maester-report-data' }
+        'html-stale-first-entity' { 'id="maester&#x2d;report-data"' }
+        'html-stale-first-case-space' { "ID`t= `n'maester-report-data'" }
+        'html-stale-first-duplicate-attribute' { "id='maester-report-data' ID='discarded'" }
+      }
+      $staleElement = $staleElement.Replace('id="maester-report-data"', $staleOpening)
+      [IO.File]::WriteAllText($htmlPath, $html.Insert($freshElement.Index, $staleElement))
+    }
+    'html-inert-slot' {
+      $html = Get-Content -LiteralPath $htmlPath -Raw
+      $html = $dataElement.Replace($html, '<template>$0</template>', 1)
+      [IO.File]::WriteAllText($htmlPath, $html)
     }
     'bad-junit' {
-      $junitPath = $PesterConfiguration.TestResult.OutputPath.Value
       [xml]$xml = Get-Content -LiteralPath $junitPath -Raw
       $xml.DocumentElement.SetAttribute('failures', '0')
       $xml.Save($junitPath)
     }
+    'junit-duration-mismatch' {
+      $xml = Get-Content -LiteralPath $junitPath -Raw
+      $caseTime = [regex]'(<testcase name="[^"]*GATE\.1003:[^"]*" classname="[^"]*" time=")([0-9.]+)(")'
+      if (-not $caseTime.IsMatch($xml) -or $caseTime.Match($xml).Groups[2].Value -ceq '654.321') {
+        throw 'Expected a different per-case duration.'
+      }
+      [IO.File]::WriteAllText($junitPath, $caseTime.Replace($xml, '${1}654.321${3}', 1))
+    }
+    'junit-message-mismatch' {
+      $xml = Get-Content -LiteralPath $junitPath -Raw
+      if (-not $xml.Contains('message="The test failed."')) { throw 'Expected the package failure fallback.' }
+      [IO.File]::WriteAllText($junitPath, $xml.Replace('message="The test failed."', 'message="Stale failure detail."'))
+    }
+    'stale-junit' {
+      [xml]$previous = $state.Junit
+      [xml]$current = Get-Content -LiteralPath $junitPath -Raw
+      $oldCases = $previous.SelectNodes('//testcase')
+      $newCases = $current.SelectNodes('//testcase')
+      foreach ($attribute in 'tests','failures','skipped') {
+        if ($previous.DocumentElement.GetAttribute($attribute) -cne $current.DocumentElement.GetAttribute($attribute)) {
+          throw 'Expected matching JUnit counts.'
+        }
+      }
+      for ($i = 0; $i -lt $oldCases.Count; $i++) {
+        foreach ($attribute in 'name','classname') {
+          if ($oldCases[$i].GetAttribute($attribute) -cne $newCases[$i].GetAttribute($attribute)) {
+            throw 'Expected matching JUnit case names.'
+          }
+        }
+      }
+      $xpath = '//testcase[contains(@name,"GATE.1003:")]/@time'
+      if ($previous.SelectSingleNode($xpath).Value -ceq $current.SelectSingleNode($xpath).Value) {
+        throw 'Expected a stale per-case duration.'
+      }
+      [IO.File]::WriteAllText($junitPath, $state.Junit)
+    }
     'error-stream' { Write-Error 'Synthetic nonterminating framework error.' }
-    'policy' { $state.Html = Get-Content -LiteralPath (Join-Path $OutputFolder 'assessment.html') -Raw }
+    'policy' {
+      $state.Html = Get-Content -LiteralPath $htmlPath -Raw
+      $state.Junit = Get-Content -LiteralPath $junitPath -Raw
+    }
   }
   $result
 }
@@ -182,6 +314,7 @@ function Assert-Rejected {
   param([string]$Mode,[string]$Expected)
   $state.Mode = $Mode
   $state.Uploads.Clear()
+  $state.PublishedHashes.Clear()
   try {
     $null = & $runner -EnableMaester300Evidence
     throw "Expected $Mode to fail."
@@ -225,13 +358,22 @@ if ($Scenario -ceq 'MissingPester') {
   if ($state.Uploads.Count -ne 4 -or $receipt.Kind -cne 'MaesterContainer300Assessment' -or
       $receipt.Assessment.Counts.PassedCount -ne 2 -or $receipt.Assessment.Counts.FailedCount -ne 1 -or
       $receipt.Assessment.Counts.InvestigateCount -ne 1 -or $receipt.Assessment.Counts.SkippedCount -ne 1 -or $receipt.Assessment.Counts.NotRunCount -ne 1) {
-    throw 'Expected mixed policy evidence and three intercepted publications.'
+    throw 'Expected mixed policy evidence, three reports and one receipt.'
   }
+  if ($state.PublishedHashes.Count -ne 3 -or @($state.PublishedHashes | Where-Object { $_ -ine $receipt.Assessment.ReportSha256 }).Count) {
+    throw 'Published report bytes differ from the attested HTML.'
+  }
+  Write-Output 'Accepted mixed Native/Pester results with policy and Investigate findings.'
   $state.Mode = 'clean'
   $state.Uploads.Clear()
+  $state.PublishedHashes.Clear()
   $null = & $runner -EnableMaester300Evidence
-  if ($state.Uploads.Count -ne 4 -or $state.Receipt.Assessment.Counts.FailedCount -ne 0) { throw 'Expected a clean publication.' }
-  Write-Output 'Accepted mixed Native/Pester results with a policy finding, a skip and an excluded control.'
+  $counts = $state.Receipt.Assessment.Counts
+  if ($state.Uploads.Count -ne 4 -or $counts.PassedCount -ne 2 -or
+      $counts.FailedCount -ne 0 -or $counts.InvestigateCount -ne 0 -or $counts.ErrorCount -ne 0) {
+    throw 'Expected a clean publication with executed passes.'
+  }
+  Write-Output 'Accepted a clean run with two passes and zero Failed, Investigate or Error rows.'
   $cases = [ordered]@{
     'native-error' = 'executionErrors'
     'forged-count' = 'invalidCount.FailedCount'
@@ -243,11 +385,29 @@ if ($Scenario -ceq 'MissingPester') {
     'ordinal-variant' = 'invalidRow'
     'bad-run-id' = 'invalidMetadata'
     'dry-run' = 'invalidMetadata'
-    'stale-json' = 'invalidMetadata'
-    'json-array' = 'invalidShape'
-    'json-row-mismatch' = 'resultMismatch'
-    'stale-html' = 'invalidMetadata'
-    'bad-junit' = 'invalidJUnit'
+    'invalid-root-result' = 'invalidMetadata'
+    'invalid-tenant' = 'invalidTenant'
+    'wrong-report-path' = 'invalidReportIdentity'
+    'graph-tenant-mismatch' = 'tenantMismatch'
+    'azure-tenant-mismatch' = 'tenantMismatch'
+    'stale-json' = 'jsonMismatch'
+    'json-array' = 'jsonMismatch'
+    'json-row-mismatch' = 'jsonMismatch'
+    'json-tenant-mismatch' = 'jsonMismatch'
+    'json-result-mismatch' = 'jsonMismatch'
+    'stale-html' = 'htmlMismatch'
+    'html-tenant-mismatch' = 'htmlMismatch'
+    'html-result-mismatch' = 'htmlMismatch'
+    'html-stale-first-single-quote' = 'htmlMismatch'
+    'html-stale-first-unquoted' = 'htmlMismatch'
+    'html-stale-first-entity' = 'htmlMismatch'
+    'html-stale-first-case-space' = 'htmlMismatch'
+    'html-stale-first-duplicate-attribute' = 'htmlMismatch'
+    'html-inert-slot' = 'htmlMismatch'
+    'bad-junit' = 'junitMismatch'
+    'junit-duration-mismatch' = 'junitMismatch'
+    'junit-message-mismatch' = 'junitMismatch'
+    'stale-junit' = 'junitMismatch'
     'error-stream' = 'unexpectedOutput'
     'no-executed' = 'noExecutedControls'
   }

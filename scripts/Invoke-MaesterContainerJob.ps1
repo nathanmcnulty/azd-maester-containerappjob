@@ -383,6 +383,11 @@ try {
 catch {
 }
 
+if ($EnableMaester300Evidence) {
+  $azureTenantId = (Get-AzContext -ErrorAction Stop).Tenant.Id
+  $candidateTenantIds = @($tenantId, $azureTenantId, $env:AZURE_TENANT_ID)
+}
+
 if ($EnableCustomTests) {
   $azContext = Get-AzContext -ErrorAction Stop
   Assert-MaesterCustomTarget -Package $customPackage -GraphTenantId $tenantId -AzureTenantId $azContext.Tenant.Id `
@@ -702,7 +707,8 @@ if ($EnableApprovedDrift) {
 }
 elseif ($EnableMaester300Evidence) {
   $outputHtmlPath = Join-Path $tempRoot 'assessment.html'
-  $assessmentEvidence = Get-Maester300AssessmentEvidence -Output $maesterOutput -RunId $candidateRunId -OutputDirectory $tempRoot -JunitPath $junitPath -ErrorAction Stop
+  $assessmentEvidence = Get-Maester300AssessmentEvidence -Output $maesterOutput -RunId $candidateRunId `
+    -OutputDirectory $tempRoot -JunitPath $junitPath -ExpectedTenantIds $candidateTenantIds -ErrorAction Stop
 }
 else {
   $outputHtmlPath = Join-Path $tempRoot 'assessment.html'
