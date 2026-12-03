@@ -7,6 +7,7 @@
 [CmdletBinding()]
 param(
   [switch]$ValidateRuntimeOnly,
+  [switch]$EnableMaester300Evidence,
   [switch]$EnableCustomTests,
   [string]$CustomPackageRoot,
   [string]$CustomManifestSha256,
@@ -262,6 +263,25 @@ $moduleVersions = @{}
 foreach ($package in $packageLock.packages) { $moduleVersions[[string]$package.name] = [string]$package.version }
 $requiredModules = @('Az.Accounts', 'Microsoft.Graph.Authentication', 'Pester', 'Maester', 'DnsClient-PS')
 
+if ($EnableMaester300Evidence) {
+  if (-not [StringComparer]::Ordinal.Equals($PSVersionTable.PSVersion.ToString(), '7.6.6')) {
+    throw 'assessment.v3.candidateEngineRequired'
+  }
+  if ($EnableCustomTests -or $EnableApprovedDrift -or -not [string]::IsNullOrWhiteSpace($env:MAIL_RECIPIENT)) {
+    throw 'assessment.v3.incompatibleOptions'
+  }
+  $candidatePin = @($packageLock.packages | Where-Object name -CEQ 'Maester')
+  if ($candidatePin.Count -ne 1 -or $candidatePin[0].version -isnot [string] -or
+      -not [StringComparer]::Ordinal.Equals($candidatePin[0].version, '3.0.0') -or
+      $candidatePin[0].sha256 -isnot [string] -or
+      -not [StringComparer]::Ordinal.Equals($candidatePin[0].sha256, '56803C2BFE4091DD25F9A3E2BE5B946805DDC8794D08C24C9835B096EF663C10')) {
+    throw 'assessment.v3.candidateLockRequired'
+  }
+}
+elseif ($moduleVersions['Maester'] -eq '3.0.0') {
+  throw 'assessment.v3.explicitEnablementRequired'
+}
+
 # Read config from environment variables
 $StorageAccountName = $env:STORAGE_ACCOUNT_NAME
 $includeExchange = ConvertTo-BoolOrDefault -Value $env:INCLUDE_EXCHANGE -Default $false
@@ -500,46 +520,54 @@ $tempRoot = $null
 $approvedDriftRun = $null
 $approvedDriftPrimaryFailure = $null
 $approvedDriftReceipt = $null
-if (-not $EnableApprovedDrift -and -not $EnableCustomTests) {
+if ($EnableMaester300Evidence) {
+  $tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-300-').FullName
+}
+elseif (-not $EnableApprovedDrift -and -not $EnableCustomTests) {
   $tempRoot = Join-Path -Path $tempBase -ChildPath ("maester-{0}-{1}" -f (Get-Date -Format 'yyyyMMddHHmmss'), [guid]::NewGuid().ToString('N'))
   New-Item -Path $tempRoot -ItemType Directory -Force | Out-Null
 }
 
-$maesterModule = if ($EnableCustomTests) { Get-Module -Name Maester } else { Get-Module -Name Maester -ListAvailable }
-$maesterModule = $maesterModule |
-  Where-Object { $_.Version -eq [version]'2.3.0' } |
-  Select-Object -First 1
-if (-not $maesterModule) {
-  throw 'Maester module version 2.3.0 was not found after import.'
-}
-
-$moduleRoot = Split-Path -Path $maesterModule.Path -Parent
-$testsCandidates = @(
-  (Join-Path -Path $moduleRoot -ChildPath 'maester-tests')
-  (Join-Path -Path $moduleRoot -ChildPath 'tests')
-)
-
-$testsPath = $null
-foreach ($candidate in $testsCandidates) {
-  if (-not (Test-Path -Path $candidate -PathType Container)) {
-    continue
-  }
-
-  $testFile = Get-ChildItem -Path $candidate -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($testFile) {
-    $testsPath = $candidate
-    break
-  }
-}
-
-if (-not $testsPath) {
-  throw "Could not locate Maester test files under module path '$moduleRoot'."
-}
-
-Write-Output "Using Maester test path: $testsPath"
-
 $approvedDriftRun = $null
 try {
+if ($EnableMaester300Evidence) {
+  $testsPath = Join-Path $tempRoot 'no-custom-tests'
+  $null = New-Item -ItemType Directory -Path $testsPath -ErrorAction Stop
+}
+else {
+  $maesterModule = if ($EnableCustomTests) { Get-Module -Name Maester } else { Get-Module -Name Maester -ListAvailable }
+  $maesterModule = $maesterModule |
+    Where-Object { $_.Version -eq [version]'2.3.0' } |
+    Select-Object -First 1
+  if (-not $maesterModule) {
+    throw 'Maester module version 2.3.0 was not found after import.'
+  }
+
+  $moduleRoot = Split-Path -Path $maesterModule.Path -Parent
+  $testsCandidates = @(
+    (Join-Path -Path $moduleRoot -ChildPath 'maester-tests')
+    (Join-Path -Path $moduleRoot -ChildPath 'tests')
+  )
+
+  $testsPath = $null
+  foreach ($candidate in $testsCandidates) {
+    if (-not (Test-Path -Path $candidate -PathType Container)) {
+      continue
+    }
+
+    $testFile = Get-ChildItem -Path $candidate -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($testFile) {
+      $testsPath = $candidate
+      break
+    }
+  }
+
+  if (-not $testsPath) {
+    throw "Could not locate Maester test files under module path '$moduleRoot'."
+  }
+
+  Write-Output "Using Maester test path: $testsPath"
+}
 if ($EnableApprovedDrift) {
   Import-Module (Join-Path $PSScriptRoot 'Maester.DriftInputs.psm1') -Force -ErrorAction Stop
   Import-Module (Join-Path $PSScriptRoot 'Maester.DriftRun.psm1') -Force -ErrorAction Stop
@@ -571,7 +599,7 @@ if ($EnableCustomTests) {
 }
 
 # BEGIN What-If test preparation
-if (-not $EnableApprovedDrift) {
+if (-not $EnableApprovedDrift -and -not $EnableMaester300Evidence) {
   $preparedTests = Initialize-MaesterAssessmentTests -SourcePath $testsPath -DestinationPath (Join-Path $tempRoot 'maester-tests') -ErrorAction Stop
   $testsPath = $preparedTests.TestsPath
   Write-Output ('MAESTER_TEST_COMPATIBILITY_V1:' + ($preparedTests.Compatibility | ConvertTo-Json -Depth 3 -Compress))
@@ -627,7 +655,15 @@ try {
   }
   else {
     [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', [System.Management.Automation.Language.NullString]::Value, 'Process')
-    if ($EnableCustomTests) {
+    if ($EnableMaester300Evidence) {
+      $candidateRunId = [guid]::NewGuid().ToString('D')
+      $maesterInvokeParameters.Config = @{ Metadata = @{ RunId = $candidateRunId } }
+      $maesterInvokeParameters.SkipPack = $true
+      $maesterInvokeParameters.SkipGraphConnect = $true
+      $maesterInvokeParameters.ExcludeTestId = @('MT.1060')
+      $maesterOutput = @(Invoke-Maester @maesterInvokeParameters 2>&1)
+    }
+    elseif ($EnableCustomTests) {
       Assert-MaesterCustomComposite -TestsPath $testsPath -ExpectedInventory $customInventory -ErrorAction Stop
       $maesterOutput = @(Invoke-Maester @maesterInvokeParameters 2>&1)
       if (@($maesterOutput | Where-Object { $_ -is [Management.Automation.ErrorRecord] }).Count) {
@@ -663,6 +699,10 @@ if ($EnableApprovedDrift) {
   $outputHtmlPath = $approvedDriftRunResult.OutputHtmlPath
   if (-not (Test-Path -LiteralPath $outputHtmlPath -PathType Leaf)) { throw 'Invoke-Maester did not generate a nonempty HTML report.' }
   Write-Output "Using generated HTML report: $outputHtmlPath"
+}
+elseif ($EnableMaester300Evidence) {
+  $outputHtmlPath = Join-Path $tempRoot 'assessment.html'
+  $assessmentEvidence = Get-Maester300AssessmentEvidence -Output $maesterOutput -RunId $candidateRunId -OutputDirectory $tempRoot -JunitPath $junitPath -ErrorAction Stop
 }
 else {
   $outputHtmlPath = Join-Path $tempRoot 'assessment.html'
@@ -724,7 +764,7 @@ elseif (-not [string]::IsNullOrWhiteSpace($WebAppName)) {
 # JUnit remain private; no tests, tenant data, tokens or exception text are logged.
 if (-not $EnableApprovedDrift -and -not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
   $validationReceipt = [ordered]@{
-    SchemaVersion = 1; Kind = 'MaesterContainerAssessment'; ExecutionName = $executionName
+    SchemaVersion = 1; Kind = $(if ($EnableMaester300Evidence) { 'MaesterContainer300Assessment' } else { 'MaesterContainerAssessment' }); ExecutionName = $executionName
     StartedAt = $assessmentStartedAt.ToString('o'); CompletedAt = [datetimeoffset]::UtcNow.ToString('o')
     Source = $evidenceSource
     Runtime = [ordered]@{ PowerShell = $PSVersionTable.PSVersion.ToString(); DotNet = [Environment]::Version.ToString(); Edition = $PSVersionTable.PSEdition; OS = 'Linux'; Architecture = 'X64'; Modules = $evidenceModules }
@@ -742,6 +782,9 @@ catch {
 }
 finally {
   if ($EnableCustomTests -and $tempRoot) {
+    Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction Stop
+  }
+  if ($EnableMaester300Evidence) {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction Stop
   }
   if ($EnableApprovedDrift -and $null -ne $approvedDriftRun) {
