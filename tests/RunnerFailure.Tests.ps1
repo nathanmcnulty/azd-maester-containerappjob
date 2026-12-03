@@ -36,7 +36,7 @@ function Invoke-Maester {
   }
 }
 function Get-PlainToken { 'test-token' }
-function Compress-GzipFile { param($InputPath, $OutputPath) }
+function Compress-GzipFile { param($SourcePath, $OutputPath) }
 function Set-BlobContent {
   param($AccountName, $Container, $BlobName, $SourcePath, $StorageToken, $ContentType, $AccessTier, $ContentEncoding)
   if ($BlobName -eq 'latest.html') {

@@ -97,6 +97,7 @@ $env:WEB_APP_RESOURCE_GROUP_NAME = 'offline'
 $state = @{
   Uploads = [Collections.Generic.List[string]]::new()
   PublishedHashes = [Collections.Generic.List[string]]::new()
+  PublishedReports = @{}
   Auth = 0; Receipt = $null; Mode = ''; InPackage = $false
 }
 $fixtureTenant = '19620426-7374-4a86-bbae-58e8871726cc'
@@ -115,18 +116,32 @@ function Get-AzAccessToken {
 }
 function Invoke-RestMethod {
   [CmdletBinding()]
-  param($Method,$Uri,$Headers,$InFile,$ContentType)
+  param($Method,$Uri,$Headers,$InFile,$ContentType,[byte[]]$Body)
   if ($Method -ne 'Put' -or ($Uri -notlike 'https://offline.blob.core.windows.net/*' -and
       $Uri -cne 'https://offline.scm.azurewebsites.net/api/vfs/site/wwwroot/index.html')) { throw 'Unexpected transport.' }
   $state.Uploads.Add($Uri)
+  if ($state.Mode -ceq 'rewrite-after-validation' -and $state.Uploads.Count -eq 1) {
+    [IO.File]::WriteAllText($state.OriginalReportPath, '<html>Rewritten after validation</html>')
+  }
   if ($Uri -like '*/validation-receipts/*') {
     $state.Receipt = Get-Content -LiteralPath $InFile -Raw | ConvertFrom-Json
   } elseif ($ContentType -ceq 'application/gzip') {
     $gzip = [IO.Compression.GZipStream]::new([IO.File]::OpenRead($InFile), [IO.Compression.CompressionMode]::Decompress)
-    try { $state.PublishedHashes.Add([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($gzip))) }
+    try {
+      $buffer = [IO.MemoryStream]::new()
+      try {
+        $gzip.CopyTo($buffer)
+        $state.PublishedReports.Archive = $buffer.ToArray()
+      }
+      finally { $buffer.Dispose() }
+      $state.PublishedHashes.Add([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($state.PublishedReports.Archive)))
+    }
     finally { $gzip.Dispose() }
   } else {
-    $state.PublishedHashes.Add((Get-FileHash -LiteralPath $InFile).Hash)
+    $bytes = if ($PSBoundParameters.ContainsKey('Body')) { ,$Body } else { ,[IO.File]::ReadAllBytes($InFile) }
+    $destination = if ($Uri -clike '*/latest.html') { 'Latest' } else { 'WebApp' }
+    $state.PublishedReports[$destination] = $bytes
+    $state.PublishedHashes.Add([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)))
   }
 }
 
@@ -306,6 +321,10 @@ function Invoke-Maester {
       $state.Html = Get-Content -LiteralPath $htmlPath -Raw
       $state.Junit = Get-Content -LiteralPath $junitPath -Raw
     }
+    'rewrite-after-validation' {
+      $state.OriginalReportPath = $htmlPath
+      $state.OriginalReportBytes = [IO.File]::ReadAllBytes($htmlPath)
+    }
   }
   $result
 }
@@ -374,6 +393,27 @@ if ($Scenario -ceq 'MissingPester') {
     throw 'Expected a clean publication with executed passes.'
   }
   Write-Output 'Accepted a clean run with two passes and zero Failed, Investigate or Error rows.'
+  $state.Mode = 'rewrite-after-validation'
+  $state.Uploads.Clear()
+  $state.PublishedHashes.Clear()
+  $state.PublishedReports.Clear()
+  $state.Receipt = $null
+  $null = & $runner -EnableMaester300Evidence
+  if ($state.Uploads.Count -ne 4 -or $null -eq $state.Receipt) {
+    throw 'Expected three report publications and a receipt after the original report was rewritten.'
+  }
+  $originalHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($state.OriginalReportBytes)).ToLowerInvariant()
+  if ($state.Receipt.Assessment.ReportSha256 -cne $originalHash -or $state.Receipt.Assessment.PSObject.Properties['ReportBytes']) {
+    throw 'Expected receipt to attest to the original report and omit the report bytes.'
+  }
+  $mismatches = foreach ($destination in 'Archive','Latest','WebApp') {
+    if (-not $state.PublishedReports.ContainsKey($destination) -or
+        [Convert]::ToBase64String($state.PublishedReports[$destination]) -cne [Convert]::ToBase64String($state.OriginalReportBytes)) {
+      $destination
+    }
+  }
+  if ($mismatches) { throw "Published report bytes differ from the original verified HTML at: $($mismatches -join ', ')." }
+  Write-Output 'Published the original verified HTML to archive, latest and Web App after the original file was rewritten.'
   $cases = [ordered]@{
     'native-error' = 'executionErrors'
     'forged-count' = 'invalidCount.FailedCount'

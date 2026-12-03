@@ -177,11 +177,13 @@ function Get-PlainToken {
 }
 
 function Set-BlobContent {
+  [CmdletBinding(DefaultParameterSetName = 'File')]
   param(
     [Parameter(Mandatory = $true)][string]$AccountName,
     [Parameter(Mandatory = $true)][string]$Container,
     [Parameter(Mandatory = $true)][string]$BlobName,
-    [Parameter(Mandatory = $true)][string]$SourcePath,
+    [Parameter(Mandatory, ParameterSetName = 'File')][string]$SourcePath,
+    [Parameter(Mandatory, ParameterSetName = 'Bytes')][byte[]]$SourceBytes,
     [Parameter(Mandatory = $true)][string]$StorageToken,
     [Parameter(Mandatory = $true)][string]$ContentType,
     [string]$AccessTier = 'Cool',
@@ -201,16 +203,23 @@ function Set-BlobContent {
     $headers['x-ms-blob-content-encoding'] = $ContentEncoding
   }
 
-  Invoke-RestMethod -Method Put -Uri $uri -Headers $headers -InFile $SourcePath -ContentType $ContentType -ErrorAction Stop | Out-Null
+  $content = if ($PSCmdlet.ParameterSetName -eq 'Bytes') { @{ Body = $SourceBytes } } else { @{ InFile = $SourcePath } }
+  Invoke-RestMethod -Method Put -Uri $uri -Headers $headers @content -ContentType $ContentType -ErrorAction Stop | Out-Null
 }
 
 function Compress-GzipFile {
+  [CmdletBinding(DefaultParameterSetName = 'File')]
   param(
-    [Parameter(Mandatory = $true)][string]$InputPath,
+    [Parameter(Mandatory, ParameterSetName = 'File')][string]$SourcePath,
+    [Parameter(Mandatory, ParameterSetName = 'Bytes')][byte[]]$SourceBytes,
     [Parameter(Mandatory = $true)][string]$OutputPath
   )
 
-  $inputStream = [System.IO.File]::OpenRead($InputPath)
+  $inputStream = if ($PSCmdlet.ParameterSetName -eq 'Bytes') {
+    [System.IO.MemoryStream]::new($SourceBytes, $false)
+  } else {
+    [System.IO.File]::OpenRead($SourcePath)
+  }
   try {
     $outputStream = [System.IO.File]::Create($OutputPath)
     try {
@@ -232,10 +241,12 @@ function Compress-GzipFile {
 }
 
 function Publish-WebAppContent {
+  [CmdletBinding(DefaultParameterSetName = 'File')]
   param(
     [Parameter(Mandatory = $true)][string]$AppName,
     [Parameter(Mandatory = $true)][string]$AppResourceGroupName,
-    [Parameter(Mandatory = $true)][string]$SourcePath
+    [Parameter(Mandatory, ParameterSetName = 'File')][string]$SourcePath,
+    [Parameter(Mandatory, ParameterSetName = 'Bytes')][byte[]]$SourceBytes
   )
 
   # Use ARM bearer token for Kudu VFS API (works with SCM basic auth disabled)
@@ -246,7 +257,8 @@ function Publish-WebAppContent {
   }
 
   $kuduUri = "https://$AppName.scm.azurewebsites.net/api/vfs/site/wwwroot/index.html"
-  Invoke-RestMethod -Method Put -Uri $kuduUri -Headers $kuduHeaders -InFile $SourcePath -ContentType 'text/html' -ErrorAction Stop | Out-Null
+  $content = if ($PSCmdlet.ParameterSetName -eq 'Bytes') { @{ Body = $SourceBytes } } else { @{ InFile = $SourcePath } }
+  Invoke-RestMethod -Method Put -Uri $kuduUri -Headers $kuduHeaders @content -ContentType 'text/html' -ErrorAction Stop | Out-Null
 
   Write-Output "Published latest report to Web App '$AppName' as index.html"
 }
@@ -706,9 +718,10 @@ if ($EnableApprovedDrift) {
   Write-Output "Using generated HTML report: $outputHtmlPath"
 }
 elseif ($EnableMaester300Evidence) {
-  $outputHtmlPath = Join-Path $tempRoot 'assessment.html'
+  $verifiedReportBytes = $null
   $assessmentEvidence = Get-Maester300AssessmentEvidence -Output $maesterOutput -RunId $candidateRunId `
-    -OutputDirectory $tempRoot -JunitPath $junitPath -ExpectedTenantIds $candidateTenantIds -ErrorAction Stop
+    -OutputDirectory $tempRoot -JunitPath $junitPath -ExpectedTenantIds $candidateTenantIds `
+    -VerifiedReportBytes ([ref]$verifiedReportBytes) -ErrorAction Stop
 }
 else {
   $outputHtmlPath = Join-Path $tempRoot 'assessment.html'
@@ -720,6 +733,8 @@ if ($EnableCustomTests) {
 }
 
 Write-Output "Maester run completed. Report generated successfully."
+
+$reportSource = if ($EnableMaester300Evidence) { @{ SourceBytes = $verifiedReportBytes } } else { @{ SourcePath = $outputHtmlPath } }
 
 # ──────────────────────────────────────────────
 # Upload results to storage
@@ -733,7 +748,7 @@ if (-not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
   $datedArchiveBlob = "maester-report-$timestamp.html.gz"
   $compressedArchivePath = Join-Path -Path $tempRoot -ChildPath $datedArchiveBlob
   try {
-    Compress-GzipFile -InputPath $outputHtmlPath -OutputPath $compressedArchivePath
+    Compress-GzipFile @reportSource -OutputPath $compressedArchivePath
     Set-BlobContent -AccountName $StorageAccountName -Container $ExportContainer -BlobName $datedArchiveBlob -SourcePath $compressedArchivePath -StorageToken $storageToken -ContentType 'application/gzip' -AccessTier 'Cool' -ContentEncoding 'gzip'
     $publication.Archive = 'Published'
     Write-Output "Uploaded archived report (gzip): $datedArchiveBlob"
@@ -744,7 +759,7 @@ if (-not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
   }
 
   try {
-    Set-BlobContent -AccountName $StorageAccountName -Container $DashboardContainer -BlobName 'latest.html' -SourcePath $outputHtmlPath -StorageToken $storageToken -ContentType 'text/html' -AccessTier 'Cool'
+    Set-BlobContent -AccountName $StorageAccountName -Container $DashboardContainer -BlobName 'latest.html' @reportSource -StorageToken $storageToken -ContentType 'text/html' -AccessTier 'Cool'
     $publication.Latest = 'Published'
     Write-Output "Uploaded latest report pointer: latest.html"
   }
@@ -758,7 +773,7 @@ if (-not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
 # ──────────────────────────────────────────────
 
 if (-not [string]::IsNullOrWhiteSpace($WebAppName) -and -not [string]::IsNullOrWhiteSpace($WebAppResourceGroupName)) {
-  Publish-WebAppContent -AppName $WebAppName -AppResourceGroupName $WebAppResourceGroupName -SourcePath $outputHtmlPath
+  Publish-WebAppContent -AppName $WebAppName -AppResourceGroupName $WebAppResourceGroupName @reportSource
   $publication.WebApp = 'Published'
 }
 elseif (-not [string]::IsNullOrWhiteSpace($WebAppName)) {

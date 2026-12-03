@@ -310,7 +310,8 @@ function Get-Maester300AssessmentEvidence {
     [Parameter(Mandatory)][string]$RunId,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory)][string]$JunitPath,
-    [string[]]$ExpectedTenantIds
+    [string[]]$ExpectedTenantIds,
+    [ref]$VerifiedReportBytes
   )
   $ErrorActionPreference = 'Stop'
   if ($Output.Count -ne 1 -or $Output[0] -is [Management.Automation.ErrorRecord]) { throw 'assessment.v3.unexpectedOutput' }
@@ -354,9 +355,12 @@ function Get-Maester300AssessmentEvidence {
     throw 'assessment.v3.invalidReportTemplate'
   }
   $html = Maester\Get-MtHtmlReport -MaesterResults $result -RedactUserIdentity None
-  $htmlHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
-      [Text.Encoding]::UTF8.GetBytes($html + [Environment]::NewLine)))
-  $htmlHash = Assert-Maester300Artifact $reportPath $htmlHash 'assessment.v3.htmlMismatch'
+  $expectedHtmlHash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($html + [Environment]::NewLine))
+  $file = Get-Item -LiteralPath $reportPath
+  if ($file -isnot [IO.FileInfo] -or $file.LinkType -or $file.Length -le 0) { throw 'assessment.v3.invalidReportFile' }
+  $htmlBytes = [IO.File]::ReadAllBytes($reportPath)
+  $htmlHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($htmlBytes))
+  if ($htmlHash -cne [Convert]::ToHexString($expectedHtmlHash)) { throw 'assessment.v3.htmlMismatch' }
 
   # Reuse the pinned writer in the same Maester session. Investigate outcome depends on
   # the native return value retained by this session. The writer also owns XML sanitation,
@@ -373,9 +377,11 @@ function Get-Maester300AssessmentEvidence {
     if (Test-Path -LiteralPath $expectedJunitPath) { Remove-Item -LiteralPath $expectedJunitPath -Force }
   }
 
+  # Return the snapshot separately so the evidence object can be serialized safely.
+  if ($null -ne $VerifiedReportBytes) { $VerifiedReportBytes.Value = $htmlBytes }
   [ordered]@{
     Outcome = 'Completed'; Counts = $counts; RunId = $RunId
-    ReportSha256 = $htmlHash; JsonSha256 = $jsonHash; JunitSha256 = $junitHash
+    ReportSha256 = $htmlHash.ToLowerInvariant(); JsonSha256 = $jsonHash; JunitSha256 = $junitHash
   }
 }
 
