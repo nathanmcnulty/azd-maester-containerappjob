@@ -31,6 +31,28 @@ function Test-CompatibilityFlagTrue {
   return $false
 }
 
+function Get-CompatibilityJobEnvMap {
+  param([object[]]$JobEnv)
+  $map = @{}
+  foreach ($entry in @($JobEnv)) {
+    if ($null -eq $entry) { continue }
+    $name = $null
+    $value = $null
+    if ($entry -is [Collections.IDictionary]) {
+      if ($entry.Contains('name')) { $name = [string]$entry['name'] }
+      if ($entry.Contains('value')) { $value = [string]$entry['value'] }
+    }
+    elseif ($entry.PSObject.Properties['name']) {
+      $name = [string]$entry.name
+      if ($entry.PSObject.Properties['value']) { $value = [string]$entry.value }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($name) -and -not [string]::IsNullOrWhiteSpace($value)) {
+      $map[$name] = $value
+    }
+  }
+  $map
+}
+
 function Assert-MaesterRuntimeCompatibility {
   [CmdletBinding()]
   param(
@@ -52,6 +74,7 @@ function Assert-MaesterRuntimeCompatibility {
   }
 
   $blockers = [Collections.Generic.List[string]]::new()
+  $jobEnvMap = Get-CompatibilityJobEnvMap -JobEnv $JobEnv
 
   $hasMailRecipient = -not [string]::IsNullOrWhiteSpace($MailRecipient)
   if (-not $hasMailRecipient -and $null -ne $EnvironmentValues -and $EnvironmentValues.Contains('MAIL_RECIPIENT')) {
@@ -60,14 +83,8 @@ function Assert-MaesterRuntimeCompatibility {
   if (-not $hasMailRecipient -and -not [string]::IsNullOrWhiteSpace($env:MAIL_RECIPIENT)) {
     $hasMailRecipient = $true
   }
-  if (-not $hasMailRecipient -and $null -ne $JobEnv) {
-    foreach ($entry in @($JobEnv)) {
-      if ($null -ne $entry -and $entry.PSObject.Properties['name'] -and [string]$entry.name -ceq 'MAIL_RECIPIENT' -and
-          $entry.PSObject.Properties['value'] -and -not [string]::IsNullOrWhiteSpace([string]$entry.value)) {
-        $hasMailRecipient = $true
-        break
-      }
-    }
+  if (-not $hasMailRecipient -and $jobEnvMap.ContainsKey('MAIL_RECIPIENT')) {
+    $hasMailRecipient = $true
   }
   if ($hasMailRecipient) {
     $blockers.Add('MAIL_RECIPIENT (inline mail)')
@@ -80,6 +97,9 @@ function Assert-MaesterRuntimeCompatibility {
   if (-not $hasMailSend -and (Test-CompatibilityFlagTrue $env:INCLUDE_MAIL_SEND)) {
     $hasMailSend = $true
   }
+  if (-not $hasMailSend -and $jobEnvMap.ContainsKey('INCLUDE_MAIL_SEND') -and (Test-CompatibilityFlagTrue $jobEnvMap['INCLUDE_MAIL_SEND'])) {
+    $hasMailSend = $true
+  }
   if ($hasMailSend) {
     $blockers.Add('INCLUDE_MAIL_SEND (Mail.Send)')
   }
@@ -89,6 +109,9 @@ function Assert-MaesterRuntimeCompatibility {
     $hasCustomTests = Test-CompatibilityFlagTrue $EnvironmentValues['ENABLE_CUSTOM_TESTS']
   }
   if (-not $hasCustomTests -and (Test-CompatibilityFlagTrue $env:ENABLE_CUSTOM_TESTS)) {
+    $hasCustomTests = $true
+  }
+  if (-not $hasCustomTests -and $jobEnvMap.ContainsKey('ENABLE_CUSTOM_TESTS') -and (Test-CompatibilityFlagTrue $jobEnvMap['ENABLE_CUSTOM_TESTS'])) {
     $hasCustomTests = $true
   }
   if (-not $hasCustomTests -and $null -ne $JobCommand) {
@@ -108,6 +131,9 @@ function Assert-MaesterRuntimeCompatibility {
     $hasApprovedDrift = Test-CompatibilityFlagTrue $EnvironmentValues['ENABLE_APPROVED_DRIFT']
   }
   if (-not $hasApprovedDrift -and (Test-CompatibilityFlagTrue $env:ENABLE_APPROVED_DRIFT)) {
+    $hasApprovedDrift = $true
+  }
+  if (-not $hasApprovedDrift -and $jobEnvMap.ContainsKey('ENABLE_APPROVED_DRIFT') -and (Test-CompatibilityFlagTrue $jobEnvMap['ENABLE_APPROVED_DRIFT'])) {
     $hasApprovedDrift = $true
   }
   if (-not $hasApprovedDrift -and $null -ne $JobCommand) {

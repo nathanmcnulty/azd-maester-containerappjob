@@ -27,9 +27,9 @@ Vendored `maester-azd-hooks` `3.1.1` (`def75ea1d03636ebae234c5e0b9c0fda25f0f9bf`
 
 | Profile | Application Roles Planned | Maester 3.0.0 Control & Expected-Skip Mapping |
 | --- | --- | --- |
-| `Minimal` | 8 core read roles (`Directory.Read.All`, `DirectoryRecommendations.Read.All`, `IdentityRiskEvent.Read.All`, `Policy.Read.All`, `Policy.Read.ConditionalAccess`, `RoleManagement.Read.All`, `Reports.Read.All`, `UserAuthenticationMethod.Read.All`) | Core controls `MT.1068` and `MT.1069` execute natively. Intune, SharePoint, ThreatHunting, EntitlementManagement, DeviceRegistration, AccessReview, and DeviceManagementApps controls surface as expected skips/unverified coverage. |
-| `Full` | 27 read roles (25 upstream 2.3.0 defaults + `Policy.Read.DeviceConfiguration` + `Sites.Read.All`) | `Policy.Read.DeviceConfiguration` remains required for app-only `MT.1061`, `MT.1070`, `MT.1090`, `MT.1091` (`GET beta/policies/deviceRegistrationPolicy`). `Sites.Read.All` remains required for app-only `MT.1106`. `AccessReview.Read.All` (`Test-MtCisGuestAccessReviews`, `Test-MtCisPrivilegedRoleAccessReviews`) and `DeviceManagementApps.Read.All` (`Test-MtAppleVolumePurchaseProgramToken`) are **not** granted; those controls surface as expected skips/unauthorized unless separately reviewed and approved. |
-| `Extended` (legacy) | 19 legacy read roles | Retained for explicit legacy compatibility; lacks `AuditLog.Read.All`, `EntitlementManagement.Read.All`, `NetworkAccess.Read.All`, `OnPremDirectorySynchronization.Read.All`, `OrgSettings-*.Read.All`, `Policy.Read.DeviceConfiguration`, `RoleManagementAlert.Read.Directory`, `Sites.Read.All`, plus the two ungranted 3.0.0 roles above. |
+| `Minimal` | 8 core read roles (`Directory.Read.All`, `DirectoryRecommendations.Read.All`, `IdentityRiskEvent.Read.All`, `Policy.Read.All`, `Policy.Read.ConditionalAccess`, `RoleManagement.Read.All`, `Reports.Read.All`, `UserAuthenticationMethod.Read.All`) | Core controls `MT.1068` and `MT.1069` execute natively. Intune (including `MT.1094`, which requires `DeviceManagementServiceConfig.Read.All`), SharePoint, ThreatHunting, EntitlementManagement, DeviceRegistration, and AccessReview controls surface as expected skips/unverified coverage. |
+| `Full` | 27 read roles (25 upstream 2.3.0 defaults + `Policy.Read.DeviceConfiguration` + `Sites.Read.All`) | `Policy.Read.DeviceConfiguration` remains required for app-only `MT.1061`, `MT.1070`, `MT.1090`, `MT.1091` (`GET beta/policies/deviceRegistrationPolicy`). `Sites.Read.All` remains required for app-only `MT.1106`. `MT.1094` (`Test-MtAppleVolumePurchaseProgramToken`, `GET /beta/deviceAppManagement/vppTokens`) is already authorized for app-only execution by `DeviceManagementServiceConfig.Read.All` (present in both `Full` and `Extended` in `scripts/vendor/Azd.MaesterHooks/Maester-GraphPermissions.json`); do **not** treat `DeviceManagementApps.Read.All` as a missing grant or expand consent (effective outcome still depends on tenant assignments and Intune licensing). `AccessReview.Read.All` (`Test-MtCisGuestAccessReviews`, `Test-MtCisPrivilegedRoleAccessReviews`) is **not** granted; those controls surface as expected skips/unauthorized unless separately reviewed and approved. |
+| `Extended` (legacy) | 19 legacy read roles | Retained for explicit legacy compatibility; lacks `AuditLog.Read.All`, `EntitlementManagement.Read.All`, `NetworkAccess.Read.All`, `OnPremDirectorySynchronization.Read.All`, `OrgSettings-*.Read.All`, `Policy.Read.DeviceConfiguration`, `RoleManagementAlert.Read.Directory`, `Sites.Read.All`, plus the ungranted `AccessReview.Read.All` role above (`DeviceManagementServiceConfig.Read.All` is already included in `Extended` for `MT.1094`). |
 
 - **Mandatory grant accounting**: Record the managed identity's complete Microsoft Graph `appRoleAssignments` list (assignment IDs and `appRoleId` values) **before upgrade (2.3.0 baseline)**, **after 3.0.0 promotion**, and **immediately after 2.3.0 rollback** (do not rely on final teardown to establish rollback state). Reconcile any grant differences only via separately approved, deployment-owned changes. Operator storage roles (`Storage Blob Data Contributor` on `runtime`, `Storage Blob Data Reader` on the storage account) must be recorded separately from the Container App Job's managed-identity roles.
 
@@ -78,10 +78,91 @@ All commands below must pass the explicit target parameters (`-SubscriptionId`, 
    - **Before** starting execution #2, read back and SHA-256 hash: (1) decompressed `archive/maester-report-*.html.gz`, (2) `latest/latest.html`, and (3) authenticated Web App `index.html` (wherever viewer support is claimed). Confirm all three equal execution #1's `Assessment.ReportSha256`.
    - Run execution #2 via the same `Invoke-JobValidation.ps1` command and confirm a distinct execution name, distinct `Assessment.RunId`, fresh receipt, and updated `latest/latest.html` + archive + Web App matching execution #2's `Assessment.ReportSha256`.
 5. **Stage D — Live Rollback to Retained 2.3.0 Artifact (Before Cleanup)**
-   - Quiesce executions and verify `triggerType == 'Manual'`.
-   - Restore the retained `2.3.0` artifact (exact retained ACR `@sha256:` digest or retained non-ACR `2.3.0` bundle pin) on the **same isolated job** and switch to the **matching `2.3.0` checkout**.
-   - Run `scripts/Invoke-JobValidation.ps1` with all mandatory parameters (`-SubscriptionId`, `-TenantId`, `-ResourceGroupName`, `-ContainerAppJobName`, `-RequireNoMail`, `-PassThru`).
+   - **Preserve the ownership journal across checkout switches**: `.azure/<env>/maester-setup-ownership.json` (and `.azure/<env>/.env`) is gitignored and required for owned cleanup (`azd down`). Never delete `.azure/<env>/` and never symlink it (reparse points are rejected by `Maester-OwnershipJournal.psm1`). Switch revisions in-place within the same working tree (or keep `.azure/<env>/` in the primary working tree and run read-only validation from a separate worktree at the matching commit).
+   - Quiesce active executions and verify `properties.configuration.triggerType == 'Manual'`.
+   - **Non-ACR same-job rollback (scoped `Set-MaesterRuntimeBundlePin`)**: From the retained `2.3.0` checkout, reapply the retained `2.3.0` bundle pin on the **same isolated job** and verified managed-identity principal (`Set-MaesterRuntimeBundlePin` verifies job `id`, `identity.principalId`, template stability, and post-PATCH readback of all four `MAESTER_RUNTIME_*` env vars):
+     ```powershell
+     Import-Module ./scripts/Maester-RuntimeFiles.psm1 -Force
+     Set-MaesterRuntimeBundlePin `
+       -SubscriptionId '43babb60-9e73-4dc8-b769-4401c01aad73' `
+       -TenantId '847b5907-ca15-40f4-b171-eb18619dbfab' `
+       -OperatorObjectId '<operator-oid>' `
+       -ResourceGroupName '<rg-name>' `
+       -JobName '<job-name>' `
+       -RuntimePrincipalId '<job-principal-id>' `
+       -Bundle ([pscustomobject]@{
+         StorageAccountName = '<retained-storage-account>'
+         BlobName           = 'bundles/<retained-230-sha256>.zip'
+         Sha256             = '<retained-230-sha256>'
+         Size               = [long]<retained-230-size>
+       })
+     ```
+   - **ACR same-job rollback (scoped ARM `PATCH` + `GET` readback)**: Reapply the retained `2.3.0` `@sha256:` image digest and matching ACR command on the **same isolated job** without rebuilding or reprovisioning, then read back and verify:
+     ```powershell
+     Import-Module ./scripts/vendor/Azd.MaesterHooks/Maester-SetupHelpers.psm1 -Force
+     $sub = '43babb60-9e73-4dc8-b769-4401c01aad73'
+     $tenant = '847b5907-ca15-40f4-b171-eb18619dbfab'
+     $rg = '<rg-name>'; $jobName = '<job-name>'; $principalId = '<job-principal-id>'
+     $retainedImage = '<acr-login-server>/maester@sha256:<retained-230-digest>'
+     $expectedCommand = @('/bin/sh', '/opt/maester/Start-MaesterContainerJob.sh', 'acr')
+     $null = Get-AzCliSubscriptionContext -SubscriptionId $sub -TenantId $tenant
+     $armToken = az account get-access-token --subscription $sub --resource https://management.azure.com/ --query accessToken -o tsv
+     $headers = @{ Authorization = "Bearer $armToken" }
+     $jobId = "/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.App/jobs/$jobName"
+     $uri = "https://management.azure.com${jobId}?api-version=2024-03-01"
+     $job = Invoke-RestMethod -Method GET -Uri $uri -Headers $headers -MaximumRedirection 0
+     if ($job.id -ine $jobId -or $job.identity.principalId -ine $principalId -or
+         $job.properties.configuration.triggerType -cne 'Manual' -or
+         @($job.properties.template.containers).Count -ne 1 -or
+         $job.properties.template.containers[0].name -cne 'maester') { throw 'Rollback target mismatch.' }
+     $container = $job.properties.template.containers[0]
+     $container.image = $retainedImage
+     $container.command = $expectedCommand
+     if ($container.PSObject.Properties['args']) { $container.args = @() }
+     $patchBody = @{ properties = @{ template = $job.properties.template } } | ConvertTo-Json -Depth 50 -Compress
+     $null = Invoke-RestMethod -Method PATCH -Uri $uri -Headers $headers -Body $patchBody -ContentType 'application/json' -MaximumRedirection 0
+     $verified = Invoke-RestMethod -Method GET -Uri $uri -Headers $headers -MaximumRedirection 0
+     if ($verified.id -ine $jobId -or $verified.identity.principalId -ine $principalId -or
+         $verified.properties.configuration.triggerType -cne 'Manual' -or
+         $verified.properties.template.containers[0].image -cne $retainedImage -or
+         (@($verified.properties.template.containers[0].command) -join '|') -cne ($expectedCommand -join '|')) {
+       throw 'ACR rollback readback verification failed.'
+     }
+     ```
+   - Switch to the **matching `2.3.0` checkout** (`947aa005134e38eb20b6f9ea3d95da59f9462e6b`, preserving `.azure/<env>/`) and run `scripts/Invoke-JobValidation.ps1` with all mandatory parameters (`-SubscriptionId`, `-TenantId`, `-ResourceGroupName`, `-ContainerAppJobName`, `-RequireNoMail`, `-PassThru`).
    - Confirm a fresh `MaesterContainerAssessment` receipt (`Runtime.Modules.Maester: 2.3.0`), matching private report bytes, `appRoleAssignments` matching the `2.3.0` baseline, and intended trigger/compatibility configuration.
+   - **Verified trigger-only restoration (only if restoring `Schedule` on a retained job)**: Never re-run `azd provision` / Bicep to restore `Schedule`, because `infra/resources.bicep` (`:285`, `:321`) overwrites `properties.template` with placeholder image/bundle pins. Use a scoped configuration-only `PATCH` and read back both the schedule and unchanged template pins:
+     ```powershell
+     Import-Module ./scripts/vendor/Azd.MaesterHooks/Maester-SetupHelpers.psm1 -Force
+     $sub = '43babb60-9e73-4dc8-b769-4401c01aad73'
+     $tenant = '847b5907-ca15-40f4-b171-eb18619dbfab'
+     $rg = '<rg-name>'; $jobName = '<job-name>'; $principalId = '<job-principal-id>'
+     $cron = '<intended-cron-expression>' # e.g. '0 6 * * *'
+     $null = Get-AzCliSubscriptionContext -SubscriptionId $sub -TenantId $tenant
+     $armToken = az account get-access-token --subscription $sub --resource https://management.azure.com/ --query accessToken -o tsv
+     $headers = @{ Authorization = "Bearer $armToken" }
+     $jobId = "/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.App/jobs/$jobName"
+     $uri = "https://management.azure.com${jobId}?api-version=2024-03-01"
+     $before = Invoke-RestMethod -Method GET -Uri $uri -Headers $headers -MaximumRedirection 0
+     if ($before.id -ine $jobId -or $before.identity.principalId -ine $principalId) { throw 'Trigger target mismatch.' }
+     $beforeTemplate = $before.properties.template | ConvertTo-Json -Depth 50 -Compress
+     $cfg = [ordered]@{
+       triggerType           = 'Schedule'
+       replicaRetryLimit     = $before.properties.configuration.replicaRetryLimit
+       replicaTimeout        = $before.properties.configuration.replicaTimeout
+       registries            = @($before.properties.configuration.registries)
+       scheduleTriggerConfig = @{ cronExpression = $cron; parallelism = 1; replicaCompletionCount = 1 }
+     }
+     $patchBody = @{ properties = @{ configuration = $cfg } } | ConvertTo-Json -Depth 50 -Compress
+     $null = Invoke-RestMethod -Method PATCH -Uri $uri -Headers $headers -Body $patchBody -ContentType 'application/json' -MaximumRedirection 0
+     $after = Invoke-RestMethod -Method GET -Uri $uri -Headers $headers -MaximumRedirection 0
+     if ($after.id -ine $jobId -or $after.identity.principalId -ine $principalId -or
+         $after.properties.configuration.triggerType -cne 'Schedule' -or
+         $after.properties.configuration.scheduleTriggerConfig.cronExpression -cne $cron -or
+         ($after.properties.template | ConvertTo-Json -Depth 50 -Compress) -cne $beforeTemplate) {
+       throw 'Trigger-only restoration verification failed.'
+     }
+     ```
 6. **Stage E — Exact Owned-Resource Cleanup Verification**
    - Only after Stage D rollback is proven, run `azd down --force --purge` (driving `Run-AzdPreDown.ps1` and `Run-AzdPostDown.ps1` with explicit cleanup plan approval) and confirm owned Entra app/SP/grants, RBAC assignments, and the temporary resource group are completely removed with zero lingering lab resources.
 

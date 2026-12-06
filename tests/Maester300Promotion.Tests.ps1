@@ -116,6 +116,182 @@ Describe 'Maester 3.0.0 live-promotion candidate, compatibility guards, and offl
 
     # Verify the same supported features remain permitted on the 2.3.0 retention lock.
     { Assert-MaesterRuntimeCompatibility -LockPath $lock230Path -Stage 'PreProvision' -MailRecipient 'ops@example.com' -IncludeMailSend $true -EnableCustomTests $true -EnableApprovedDrift $true } | Should -Not -Throw
+
+    # Verify hashtable JobEnv entries (from ConvertFrom-Json -AsHashtable in ARM inventory) are inspected too.
+    { Assert-MaesterRuntimeCompatibility -LockPath $lock300Path -Stage 'PreProvision' -JobEnv @(@{ name = 'MAIL_RECIPIENT'; value = 'ops@example.com' }) } | Should -Throw "*compatibility.v3.incompatibleConfiguration*MAIL_RECIPIENT*"
+    { Assert-MaesterRuntimeCompatibility -LockPath $lock300Path -Stage 'PreProvision' -JobEnv @(@{ name = 'INCLUDE_MAIL_SEND'; value = 'true' }) } | Should -Throw "*compatibility.v3.incompatibleConfiguration*INCLUDE_MAIL_SEND*"
+  }
+
+  It 'blocks actual Run-AzdPreProvision entry hook on existing custom job command/args/env and wizard mail selection before ownership/ARM writes' {
+    $sub = '11111111-1111-4111-8111-111111111111'
+    $tenant = '22222222-2222-4222-8222-222222222222'
+    $rg = 'rg-preprov-test'
+    $groupId = "/subscriptions/$sub/resourceGroups/$rg"
+    $jobId = "$groupId/providers/Microsoft.App/jobs/job-custom"
+
+    $savedEnv = @{}
+    $envNames = @('AZURE_ENV_NAME','AZURE_SUBSCRIPTION_ID','AZURE_TENANT_ID','AZURE_RESOURCE_GROUP','AZURE_LOCATION','MAIL_RECIPIENT','INCLUDE_MAIL_SEND','ENABLE_CUSTOM_TESTS','ENABLE_APPROVED_DRIFT')
+    foreach ($n in $envNames) { $savedEnv[$n] = [Environment]::GetEnvironmentVariable($n); Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
+    $savedAz = (Get-Command az -CommandType Function -ErrorAction SilentlyContinue).ScriptBlock
+    $savedAzd = (Get-Command azd -CommandType Function -ErrorAction SilentlyContinue).ScriptBlock
+
+    $global:PreProvHookState = @{
+      Sub = $sub; Tenant = $tenant; GroupId = $groupId; JobId = $jobId
+      RgExists = $true
+      JobCommand = @('/bin/sh', '/opt/maester/Start-MaesterContainerJob.sh', 'acr', '-EnableCustomTests')
+      JobArgs = @()
+      JobEnv = @(@{ name = 'STORAGE_ACCOUNT_NAME'; value = 'cleanstorage' })
+      AzdValues = @{ AZURE_ENV_NAME = 'preprov-test'; AZURE_SUBSCRIPTION_ID = $sub; AZURE_TENANT_ID = $tenant; AZURE_RESOURCE_GROUP = $rg }
+      WizardMailRecipient = $null
+      WizardIncludeMailSend = $null
+      WizardCalls = 0; OwnershipCalls = 0; MetadataCalls = 0; ArmWrites = 0
+    }
+
+    try {
+      $env:AZURE_ENV_NAME = 'preprov-test'
+      $env:AZURE_SUBSCRIPTION_ID = $sub
+      $env:AZURE_TENANT_ID = $tenant
+      $env:AZURE_RESOURCE_GROUP = $rg
+      $env:AZURE_LOCATION = 'eastus'
+
+      function global:az {
+        $a = @($args); $s = $global:PreProvHookState; $global:LASTEXITCODE = 0
+        if ($a[0] -eq 'rest' -and ($a -join ' ') -like "*https://management.azure.com/subscriptions/$($s.Sub)?api-version=2022-12-01*") {
+          return (@{ id = "/subscriptions/$($s.Sub)"; subscriptionId = $s.Sub; tenantId = $s.Tenant; displayName = 'PreProvTest'; state = 'Enabled' } | ConvertTo-Json -Compress)
+        }
+        if ($a[0] -eq 'account' -and $a[1] -eq 'get-access-token') { return 'offline-arm-token' }
+        throw "Unexpected offline az call: $($a -join ' ')"
+      }
+      function global:azd {
+        $a = @($args); $global:LASTEXITCODE = 0
+        if ($a[0] -eq 'env' -and $a[1] -eq 'get-values') {
+          return ($global:PreProvHookState.AzdValues | ConvertTo-Json -Compress)
+        }
+        throw "Unexpected offline azd call: $($a -join ' ')"
+      }
+
+      Import-Module (Join-Path $repo 'scripts/vendor/Azd.MaesterHooks/Maester-PreProvision.psm1') -Force
+      Import-Module (Join-Path $repo 'scripts/vendor/Azd.MaesterHooks/Maester-InfrastructureOwnership.psm1') -Force
+      Import-Module (Join-Path $repo 'scripts/Maester-ResourceGroupMetadata.psm1') -Force
+      Import-Module (Join-Path $repo 'scripts/Maester-KeylessMigration.psm1') -Force
+
+      Mock Import-Module {} -ParameterFilter {
+        $Name -like '*Maester-PreProvision.psm1' -or
+        $Name -like '*Maester-KeylessMigration.psm1' -or
+        $Name -like '*Maester-InfrastructureOwnership.psm1' -or
+        $Name -like '*Maester-ResourceGroupMetadata.psm1' -or
+        $Name -like '*Maester-RuntimeCompatibility.psm1'
+      }
+
+      Mock Invoke-MaesterPreProvision {
+        $global:PreProvHookState.WizardCalls++
+        if ($null -ne $global:PreProvHookState.WizardMailRecipient) {
+          $global:PreProvHookState.AzdValues['MAIL_RECIPIENT'] = $global:PreProvHookState.WizardMailRecipient
+        }
+        if ($null -ne $global:PreProvHookState.WizardIncludeMailSend) {
+          $global:PreProvHookState.AzdValues['INCLUDE_MAIL_SEND'] = $global:PreProvHookState.WizardIncludeMailSend
+        }
+      }
+      Mock Initialize-MaesterInfrastructureOwnership {
+        $global:PreProvHookState.OwnershipCalls++
+        [pscustomobject]@{ ResourceGroupId = $global:PreProvHookState.GroupId; Owned = $true }
+      }
+      Mock Set-MaesterResourceGroupMetadata {
+        $global:PreProvHookState.MetadataCalls++
+      }
+      Mock Get-AzCliAccessToken -ModuleName Maester-KeylessMigration { 'offline-arm-token' }
+      Mock Invoke-WebRequest -ModuleName Maester-KeylessMigration {
+        $s = $global:PreProvHookState
+        if ($Method -ne 'GET') { $s.ArmWrites++; throw "Unexpected ARM write: $Method $Uri" }
+        if ($Uri -eq "https://management.azure.com$($s.GroupId)?api-version=2021-04-01") {
+          if (-not $s.RgExists) { return [pscustomobject]@{ StatusCode = 404; Content = '{}' } }
+          return [pscustomobject]@{ StatusCode = 200; Content = (@{ id = $s.GroupId } | ConvertTo-Json -Compress) }
+        }
+        if ($Uri -eq "https://management.azure.com$($s.GroupId)/resources?api-version=2021-04-01") {
+          return [pscustomobject]@{ StatusCode = 200; Content = (@{ value = @(@{ id = $s.JobId; type = 'Microsoft.App/jobs' }) } | ConvertTo-Json -Depth 5 -Compress) }
+        }
+        if ($Uri -eq "https://management.azure.com$($s.JobId)?api-version=2024-03-01") {
+          $jobDoc = @{
+            id = $s.JobId
+            identity = @{ principalId = '33333333-3333-4333-8333-333333333333' }
+            properties = @{
+              template = @{
+                volumes = @()
+                containers = @(@{
+                  name = 'maester'
+                  command = $s.JobCommand
+                  args = $s.JobArgs
+                  env = $s.JobEnv
+                })
+              }
+            }
+          }
+          return [pscustomobject]@{ StatusCode = 200; Content = ($jobDoc | ConvertTo-Json -Depth 10 -Compress) }
+        }
+        throw "Unexpected migration GET: $Uri"
+      }
+
+      # 1. Existing deployed job with -EnableCustomTests in command fails BEFORE wizard, ownership, or ARM writes.
+      { & (Join-Path $repo 'scripts/Run-AzdPreProvision.ps1') -SubscriptionId $sub -TenantId $tenant } | Should -Throw '*compatibility.v3.incompatibleConfiguration*CustomTests*'
+      $global:PreProvHookState.WizardCalls | Should -Be 0
+      $global:PreProvHookState.OwnershipCalls | Should -Be 0
+      $global:PreProvHookState.MetadataCalls | Should -Be 0
+      $global:PreProvHookState.ArmWrites | Should -Be 0
+
+      # 2. Existing deployed job with -EnableApprovedDrift in args fails BEFORE wizard, ownership, or ARM writes.
+      $global:PreProvHookState.JobCommand = @('/bin/sh', '/opt/maester/Start-MaesterContainerJob.sh', 'acr')
+      $global:PreProvHookState.JobArgs = @('-EnableApprovedDrift')
+      { & (Join-Path $repo 'scripts/Run-AzdPreProvision.ps1') -SubscriptionId $sub -TenantId $tenant } | Should -Throw '*compatibility.v3.incompatibleConfiguration*ApprovedDrift*'
+      $global:PreProvHookState.WizardCalls | Should -Be 0
+      $global:PreProvHookState.OwnershipCalls | Should -Be 0
+
+      # 3. Existing deployed job with MAIL_RECIPIENT in container env fails BEFORE wizard, ownership, or ARM writes.
+      $global:PreProvHookState.JobArgs = @()
+      $global:PreProvHookState.JobEnv = @(@{ name = 'MAIL_RECIPIENT'; value = 'ops@example.com' })
+      { & (Join-Path $repo 'scripts/Run-AzdPreProvision.ps1') -SubscriptionId $sub -TenantId $tenant } | Should -Throw '*compatibility.v3.incompatibleConfiguration*MAIL_RECIPIENT*'
+      $global:PreProvHookState.WizardCalls | Should -Be 0
+      $global:PreProvHookState.OwnershipCalls | Should -Be 0
+
+      # 4. Fresh RG where wizard selects inline mail (MAIL_RECIPIENT) fails AFTER wizard and BEFORE ownership/ARM writes.
+      $global:PreProvHookState.RgExists = $false
+      $global:PreProvHookState.JobEnv = @(@{ name = 'STORAGE_ACCOUNT_NAME'; value = 'cleanstorage' })
+      $global:PreProvHookState.WizardMailRecipient = 'ops@example.com'
+      { & (Join-Path $repo 'scripts/Run-AzdPreProvision.ps1') -SubscriptionId $sub -TenantId $tenant } | Should -Throw '*compatibility.v3.incompatibleConfiguration*MAIL_RECIPIENT*'
+      $global:PreProvHookState.WizardCalls | Should -Be 1
+      $global:PreProvHookState.OwnershipCalls | Should -Be 0
+      $global:PreProvHookState.MetadataCalls | Should -Be 0
+
+      # 5. Fresh RG where wizard selects INCLUDE_MAIL_SEND=true fails AFTER wizard and BEFORE ownership/ARM writes.
+      $global:PreProvHookState.AzdValues.Remove('MAIL_RECIPIENT')
+      $global:PreProvHookState.WizardMailRecipient = $null
+      $global:PreProvHookState.WizardIncludeMailSend = 'true'
+      { & (Join-Path $repo 'scripts/Run-AzdPreProvision.ps1') -SubscriptionId $sub -TenantId $tenant } | Should -Throw '*compatibility.v3.incompatibleConfiguration*INCLUDE_MAIL_SEND*'
+      $global:PreProvHookState.WizardCalls | Should -Be 2
+      $global:PreProvHookState.OwnershipCalls | Should -Be 0
+      $global:PreProvHookState.MetadataCalls | Should -Be 0
+
+      # 6. Clean 3.0.0 preprovision (no mail, custom tests, or drift) proceeds to ownership initialization.
+      $global:PreProvHookState.AzdValues.Remove('INCLUDE_MAIL_SEND')
+      $global:PreProvHookState.WizardIncludeMailSend = $null
+      { & (Join-Path $repo 'scripts/Run-AzdPreProvision.ps1') -SubscriptionId $sub -TenantId $tenant } | Should -Not -Throw
+      $global:PreProvHookState.WizardCalls | Should -Be 3
+      $global:PreProvHookState.OwnershipCalls | Should -Be 1
+      $global:PreProvHookState.MetadataCalls | Should -Be 1
+      $global:PreProvHookState.ArmWrites | Should -Be 0
+    }
+    finally {
+      foreach ($n in $envNames) {
+        if ($null -eq $savedEnv[$n]) { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($n, $savedEnv[$n]) }
+      }
+      Remove-Item function:az, function:azd -ErrorAction SilentlyContinue
+      if ($savedAz) { Set-Item function:global:az $savedAz }
+      if ($savedAzd) { Set-Item function:global:azd $savedAzd }
+      foreach ($mod in 'Maester-PreProvision','Maester-UpWizard','Maester-InfrastructureOwnership','Maester-ResourceGroupMetadata','Maester-KeylessMigration','Maester-SetupHelpers','Maester-Helpers') {
+        Remove-Module $mod -Force -ErrorAction SilentlyContinue
+      }
+      Remove-Variable PreProvHookState -Scope Global -ErrorAction SilentlyContinue
+    }
   }
 
   It 'validates a genuine MaesterContainer300Assessment receipt and rejects tampered or partial-coverage variants' {
@@ -226,7 +402,7 @@ Describe 'Maester 3.0.0 live-promotion candidate, compatibility guards, and offl
     foreach ($p in $lock.packages) { $fixtureVersions[[string]$p.name] = [string]$p.version }
     $savedEnv = @{}
     $envNames = @('TEMP','TMPDIR','STORAGE_ACCOUNT_NAME','INCLUDE_EXCHANGE','INCLUDE_TEAMS','INCLUDE_AZURE','MAIL_RECIPIENT','WEB_APP_NAME','WEB_APP_RESOURCE_GROUP_NAME','CONTAINER_APP_JOB_EXECUTION_NAME')
-    foreach ($n in $envNames) { $savedEnv[$n] = [Environment]::GetEnvironmentVariable($n); [Environment]::SetEnvironmentVariable($n, $null) }
+    foreach ($n in $envNames) { $savedEnv[$n] = [Environment]::GetEnvironmentVariable($n); Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
     $savedFunctions = @{}
     foreach ($fn in 'Connect-AzAccount','Connect-MgGraph','Get-MgContext','Get-AzAccessToken','Invoke-Maester') {
       $savedFunctions[$fn] = (Get-Command $fn -CommandType Function -ErrorAction SilentlyContinue).ScriptBlock
@@ -270,6 +446,8 @@ Describe 'Maester 3.0.0 live-promotion candidate, compatibility guards, and offl
       & (Join-Path $staged 'Invoke-MaesterContainerJob.ps1') | Out-Null
 
       $captured.ReceiptJson | Should -Not -BeNullOrEmpty
+      $emittedReceipt = $captured.ReceiptJson | ConvertFrom-Json -AsHashtable -DateKind String
+      $emittedReceipt.Runtime.PowerShell | Should -BeExactly $PSVersionTable.PSVersion.ToString()
       $expectedSource = Get-MaesterEvidenceSource -ScriptsRoot $staged -LockPath $lockPath
       $expectedModules = [ordered]@{
         'Az.Accounts'                    = $fixtureVersions['Az.Accounts']
@@ -278,15 +456,45 @@ Describe 'Maester 3.0.0 live-promotion candidate, compatibility guards, and offl
         'Maester'                        = '2.3.0'
         'DnsClient-PS'                   = $fixtureVersions['DnsClient-PS']
       }
-      $validated = Assert-MaesterValidationReceipt -Json $captured.ReceiptJson -ExecutionName 'rollback-exec-01' `
-        -ExpectedSource $expectedSource -ExpectedModules $expectedModules -NotBefore $startedAt -ExpectWebApp $false -ExpectMail $false
+      $validationParams = @{
+        ExecutionName   = 'rollback-exec-01'
+        ExpectedSource  = $expectedSource
+        ExpectedModules = $expectedModules
+        NotBefore       = $startedAt
+        ExpectWebApp    = $false
+        ExpectMail      = $false
+      }
+
+      # Reproduce the exact host-version mismatch (e.g., hosted CI PowerShell 7.6.10):
+      # Assert-MaesterValidationReceipt must reject any non-7.6.6 runtime without weakening receipt identity.
+      $host7610Receipt = $captured.ReceiptJson | ConvertFrom-Json -AsHashtable -DateKind String
+      $host7610Receipt.Runtime.PowerShell = '7.6.10'
+      { Assert-MaesterValidationReceipt -Json ($host7610Receipt | ConvertTo-Json -Depth 20) @validationParams } | Should -Throw '*validation.receiptInvalidOrMismatched*'
+
+      if ($PSVersionTable.PSVersion.ToString() -ceq '7.6.6') {
+        # Under the pinned 7.6.6 engine (local 7.6.6 and container-runtime CI), the unmodified
+        # rollback receipt emitted by the normal runner must pass directly.
+        $validated = Assert-MaesterValidationReceipt -Json $captured.ReceiptJson @validationParams
+      }
+      else {
+        # Under a non-7.6.6 test host (e.g., hosted CI 7.6.10), the unmodified host receipt must
+        # fail closed, and only an explicit pinned-runtime fixture validates the 2.3.0 contract.
+        { Assert-MaesterValidationReceipt -Json $captured.ReceiptJson @validationParams } | Should -Throw '*validation.receiptInvalidOrMismatched*'
+        $pinnedFixture = $captured.ReceiptJson | ConvertFrom-Json -AsHashtable -DateKind String
+        $pinnedFixture.Runtime.PowerShell = '7.6.6'
+        $validated = Assert-MaesterValidationReceipt -Json ($pinnedFixture | ConvertTo-Json -Depth 20) @validationParams
+      }
       $validated.Kind | Should -BeExactly 'MaesterContainerAssessment'
+      $validated.Runtime.PowerShell | Should -BeExactly '7.6.6'
       $validated.Runtime.Modules.Maester | Should -BeExactly '2.3.0'
       $validated.Assessment.CoreCases['MT.1068'] | Should -BeExactly 'Passed'
       $validated.Assessment.CoreCases['MT.1069'] | Should -BeExactly 'Failed'
     }
     finally {
-      foreach ($n in $envNames) { [Environment]::SetEnvironmentVariable($n, $savedEnv[$n]) }
+      foreach ($n in $envNames) {
+        if ($null -eq $savedEnv[$n]) { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($n, $savedEnv[$n]) }
+      }
       foreach ($fn in $savedFunctions.Keys) {
         Remove-Item "function:global:$fn" -ErrorAction SilentlyContinue
         if ($savedFunctions[$fn]) { Set-Item "function:global:$fn" $savedFunctions[$fn] }

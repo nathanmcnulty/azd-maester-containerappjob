@@ -28,7 +28,8 @@ function Assert-MaesterKeylessProvisioning {
     [Parameter(Mandatory)][string]$SubscriptionId,
     [Parameter(Mandatory)][string]$TenantId,
     [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_().-]{1,90}(?<!\.)$')][string]$ResourceGroupName,
-    [Parameter(Mandatory)][string]$EnvironmentName
+    [Parameter(Mandatory)][string]$EnvironmentName,
+    [switch]$PassThru
   )
   $ErrorActionPreference = 'Stop'
   $values = Get-MaesterDeploymentValues -EnvironmentName $EnvironmentName -SubscriptionId $SubscriptionId -ResourceGroupName $ResourceGroupName
@@ -37,12 +38,16 @@ function Assert-MaesterKeylessProvisioning {
   $groupId = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName"
   $context = @{ GroupId = $groupId; SubscriptionId = $SubscriptionId; TenantId = $TenantId }
   $group = Invoke-MaesterMigrationRead @context -Path "${groupId}?api-version=2021-04-01"
-  if ($null -eq $group) { return } # Exact RG 404 only; authentication failures are not absence.
+  if ($null -eq $group) {
+    if ($PassThru) { return [pscustomobject]@{ EnvironmentValues = $values; Jobs = @() } }
+    return
+  } # Exact RG 404 only; authentication failures are not absence.
   if ($group['id'] -ine $groupId) { throw 'Migration resource-group identity mismatch.' }
   $resources = Invoke-MaesterMigrationRead @context -Path "$groupId/resources?api-version=2021-04-01"
   if (-not $resources.Contains('value') -or $null -eq $resources['value']) { throw 'Missing migration resources inventory.' }
   $blockers = [Collections.Generic.List[string]]::new()
   $jobPrincipals = [Collections.Generic.List[string]]::new()
+  $inspectedJobs = [Collections.Generic.List[object]]::new()
   $accounts = [Collections.Generic.List[object]]::new()
   foreach ($resource in $resources['value']) {
     $id = [string]$resource['id']
@@ -55,6 +60,25 @@ function Assert-MaesterKeylessProvisioning {
         foreach ($volume in $job['properties']['template']['volumes']) {
           if ([string]$volume['storageType'] -in @('AzureFile', 'NfsAzureFile')) { $blockers.Add("Job volume: $id/$($volume['name'])") }
         }
+        $jobEnv = [Collections.Generic.List[object]]::new()
+        $jobCommand = [Collections.Generic.List[string]]::new()
+        $template = $job['properties']['template']
+        if ($template -is [Collections.IDictionary] -and $template.Contains('containers') -and $null -ne $template['containers']) {
+          foreach ($container in @($template['containers'])) {
+            if ($container -is [Collections.IDictionary]) {
+              if ($container.Contains('env') -and $null -ne $container['env']) {
+                foreach ($entry in @($container['env'])) { $jobEnv.Add($entry) }
+              }
+              if ($container.Contains('command') -and $null -ne $container['command']) {
+                foreach ($token in @($container['command'])) { if ($null -ne $token) { $jobCommand.Add([string]$token) } }
+              }
+              if ($container.Contains('args') -and $null -ne $container['args']) {
+                foreach ($token in @($container['args'])) { if ($null -ne $token) { $jobCommand.Add([string]$token) } }
+              }
+            }
+          }
+        }
+        $inspectedJobs.Add([pscustomobject]@{ Id = $id; Env = @($jobEnv); Command = @($jobCommand) })
       }
       'Microsoft.App/managedEnvironments' {
         $storages = Invoke-MaesterMigrationRead @context -Path "$id/storages?api-version=2024-03-01"
@@ -85,6 +109,9 @@ function Assert-MaesterKeylessProvisioning {
   }
   if ($blockers.Count) {
     throw ("Keyless migration requires a separately reviewed, receipt-aware plan before provisioning. Preserve retained shares, grants and prior ownership receipts; this check changes nothing. Blockers: " + ($blockers -join '; '))
+  }
+  if ($PassThru) {
+    return [pscustomobject]@{ EnvironmentValues = $values; Jobs = @($inspectedJobs) }
   }
 }
 Export-ModuleMember -Function Assert-MaesterKeylessProvisioning
