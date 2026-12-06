@@ -262,6 +262,39 @@ Describe 'Maester 3.0.0 live-promotion candidate, compatibility guards, and offl
         Should -Throw "*compatibility.v3.incompatibleConfiguration*$($sw.Feature)*c4*"
     }
 
+    # PowerShell unambiguous binding prefixes and Unicode dash characters (-, U+2013, U+2014, U+2015)
+    $dashChars = @('-', [char]0x2013, [char]0x2014, [char]0x2015)
+    foreach ($prefixCase in @(
+        @{ Prefix = 'EnableCustom'; Feature = 'ENABLE_CUSTOM_TESTS' }
+        @{ Prefix = 'EnableC'; Feature = 'ENABLE_CUSTOM_TESTS' }
+        @{ Prefix = 'EnableApproved'; Feature = 'ENABLE_APPROVED_DRIFT' }
+        @{ Prefix = 'EnableA'; Feature = 'ENABLE_APPROVED_DRIFT' }
+      )) {
+      foreach ($dash in $dashChars) {
+        $prefixBare = New-TargetJobFixture -Containers @(@{ name = 'c-prefix'; args = @("$dash$($prefixCase.Prefix)") })
+        { Assert-MaesterRuntimeCompatibility -LockPath $lock300Path -Stage 'Build' -TargetJob $prefixBare } |
+          Should -Throw "*compatibility.v3.incompatibleConfiguration*$($prefixCase.Feature)*c-prefix*"
+
+        $secretArgValue = 'do-not-leak-arg-val-99'
+        $prefixIndet = New-TargetJobFixture -Containers @(@{ name = 'c-indet'; args = @("$dash$($prefixCase.Prefix):$secretArgValue") })
+        $indetErr = $null
+        try { Assert-MaesterRuntimeCompatibility -LockPath $lock300Path -Stage 'Setup' -TargetJob $prefixIndet }
+        catch { $indetErr = $_.Exception.Message }
+        $indetErr | Should -Not -BeNullOrEmpty
+        $indetErr | Should -Match 'compatibility\.v3\.incompatibleConfiguration'
+        $indetErr | Should -Match ([regex]::Escape($prefixCase.Feature))
+        $indetErr | Should -Match 'indeterminate expression'
+        $indetErr | Should -Not -Match ([regex]::Escape($secretArgValue))
+
+        $prefixFalse = New-TargetJobFixture -Containers @(@{ name = 'c-false'; args = @("$dash$($prefixCase.Prefix):`$false") })
+        { Assert-MaesterRuntimeCompatibility -LockPath $lock300Path -Stage 'PreProvision' -TargetJob $prefixFalse } | Should -Not -Throw
+      }
+    }
+
+    # Unrelated switch starting with -Enable does not false-positive
+    $unrelatedEnable = New-TargetJobFixture -Containers @(@{ name = 'c-v3'; args = @('-EnableMaester300Evidence', "$([char]0x2013)EnableMaester300Evidence") })
+    { Assert-MaesterRuntimeCompatibility -LockPath $lock300Path -Stage 'Build' -TargetJob $unrelatedEnable } | Should -Not -Throw
+
     # Missing or malformed target container list is incomplete inventory on 3.0.0
     $missingContainers = [pscustomobject]@{ Id = 'job-missing'; Name = 'job-missing'; HasContainers = $false; Containers = $null }
     { Assert-MaesterRuntimeCompatibility -LockPath $lock300Path -Stage 'Setup' -TargetJob $missingContainers } |
@@ -421,12 +454,13 @@ Describe 'Maester 3.0.0 live-promotion candidate, compatibility guards, and offl
         }
       }
       Mock Initialize-MaesterInfrastructureOwnership {
+        param($ProjectRoot, $EnvironmentName, $SolutionName, $TenantId, $SubscriptionId, $ResourceGroupName)
         $s = $global:PreProvHookState
         $s.OwnershipCalls++
-        $rg = [string]$s.NamedAzdValues['AZURE_RESOURCE_GROUP']
-        $s.OwnershipGroups.Add($rg)
-        $s.Events.Add("OWNERSHIP:$rg")
-        [pscustomobject]@{ ResourceGroupId = "/subscriptions/$($s.Sub)/resourceGroups/$rg"; Owned = $true }
+        $ResourceGroupName | Should -Not -BeNullOrEmpty
+        $s.OwnershipGroups.Add($ResourceGroupName)
+        $s.Events.Add("OWNERSHIP:$ResourceGroupName")
+        [pscustomobject]@{ ResourceGroupId = "/subscriptions/$($s.Sub)/resourceGroups/$ResourceGroupName"; Owned = $true }
       }
       Mock Set-MaesterResourceGroupMetadata {
         $s = $global:PreProvHookState
@@ -524,12 +558,26 @@ Describe 'Maester 3.0.0 live-promotion candidate, compatibility guards, and offl
       $global:PreProvHookState.Gets.Count | Should -Be 0
       $global:PreProvHookState.WizardCalls | Should -Be 0
 
-      # 6. Conflicting default vs named azd context -> stops BEFORE any GET or wizard
+      # 6. Conflicting default vs named azd context (including case-only azd env name mismatch) -> stops BEFORE any GET or wizard
       $badDefaultVals = @{ AZURE_ENV_NAME = $envName; AZURE_SUBSCRIPTION_ID = $sub; AZURE_TENANT_ID = $tenant; AZURE_RESOURCE_GROUP = 'rg-default-other' }
       Reset-PreProvHarness -Location 'East US 2' -DefaultAzdValues $badDefaultVals -NamedAzdValues $customVals
       { & (Join-Path $repo 'scripts/Run-AzdPreProvision.ps1') -SubscriptionId $sub -TenantId $tenant } | Should -Throw '*disagree*'
       $global:PreProvHookState.Gets.Count | Should -Be 0
       $global:PreProvHookState.WizardCalls | Should -Be 0
+
+      $caseMismatchDefault = @{ AZURE_ENV_NAME = $envName.ToLowerInvariant(); AZURE_SUBSCRIPTION_ID = $sub; AZURE_TENANT_ID = $tenant; AZURE_RESOURCE_GROUP = $customRg }
+      Reset-PreProvHarness -Location 'East US 2' -DefaultAzdValues $caseMismatchDefault -NamedAzdValues $customVals
+      { & (Join-Path $repo 'scripts/Run-AzdPreProvision.ps1') -SubscriptionId $sub -TenantId $tenant } | Should -Throw '*default azd environment differs*'
+      $global:PreProvHookState.Gets.Count | Should -Be 0
+      $global:PreProvHookState.WizardCalls | Should -Be 0
+
+      # Case-insensitive Azure resource group / resource ID casing still succeeds when azd env name matches exactly
+      $upperRg = 'RG-CUSTOM-PERSISTED'
+      $upperRgVals = @{ AZURE_ENV_NAME = $envName; AZURE_SUBSCRIPTION_ID = $sub.ToUpperInvariant(); AZURE_TENANT_ID = $tenant.ToUpperInvariant(); AZURE_RESOURCE_GROUP = $upperRg }
+      Reset-PreProvHarness -Location 'East US 2' -ProcessGroup $customRg -DefaultAzdValues $upperRgVals -NamedAzdValues $upperRgVals
+      { & (Join-Path $repo 'scripts/Run-AzdPreProvision.ps1') -SubscriptionId $sub -TenantId $tenant } | Should -Not -Throw
+      $global:PreProvHookState.WizardCalls | Should -Be 1
+      $global:PreProvHookState.OwnershipCalls | Should -Be 1
 
       # 7. Denied inventory (403) and incomplete inventory (paginated nextLink / missing containers) -> fail BEFORE wizard
       Reset-PreProvHarness -Location 'East US 2' -GroupStatusOverride 403
@@ -545,10 +593,23 @@ Describe 'Maester 3.0.0 live-promotion candidate, compatibility guards, and offl
       { & (Join-Path $repo 'scripts/Run-AzdPreProvision.ps1') -SubscriptionId $sub -TenantId $tenant } | Should -Throw '*compatibility.v3.incompleteInventory*'
       $global:PreProvHookState.WizardCalls | Should -Be 0
 
-      # 8. Stale deployment outputs (job missing or principal mismatch) -> fail BEFORE wizard
+      # 8. Stale deployment outputs (job missing, principal mismatch, or Guid.Empty) -> fail BEFORE wizard
       $staleVals = @{ AZURE_ENV_NAME = $envName; AZURE_SUBSCRIPTION_ID = $sub; AZURE_TENANT_ID = $tenant; AZURE_RESOURCE_GROUP = $customRg; containerAppJobName = 'caj-maester-stale'; containerAppJobPrincipalId = $principal }
       Reset-PreProvHarness -Location 'East US 2' -DefaultAzdValues $staleVals -NamedAzdValues $staleVals -Groups @{ $customRg = @() }
       { & (Join-Path $repo 'scripts/Run-AzdPreProvision.ps1') -SubscriptionId $sub -TenantId $tenant } | Should -Throw '*Stale deployment output*'
+      $global:PreProvHookState.WizardCalls | Should -Be 0
+
+      $emptyGuid = [guid]::Empty.ToString()
+      $emptyGuidJob = New-RealisticJobDoc -GroupId $customGroupId -Name 'caj-maester-emptyguid' -PrincipalId $emptyGuid -Tags $matchingTags
+      $emptyGuidVals = @{ AZURE_ENV_NAME = $envName; AZURE_SUBSCRIPTION_ID = $sub; AZURE_TENANT_ID = $tenant; AZURE_RESOURCE_GROUP = $customRg; containerAppJobName = 'caj-maester-emptyguid'; containerAppJobPrincipalId = $emptyGuid }
+      Reset-PreProvHarness -Location 'East US 2' -DefaultAzdValues $emptyGuidVals -NamedAzdValues $emptyGuidVals -Groups @{ $customRg = @($emptyGuidJob) }
+      { & (Join-Path $repo 'scripts/Run-AzdPreProvision.ps1') -SubscriptionId $sub -TenantId $tenant } | Should -Throw '*Partial or invalid deployment outputs*'
+      $global:PreProvHookState.WizardCalls | Should -Be 0
+
+      # Tag-fallback selection also rejects Guid.Empty before wizard
+      $emptyGuidFallbackJob = New-RealisticJobDoc -GroupId $derivedGroupId -Name 'caj-maester-emptyfallback' -PrincipalId $emptyGuid -Tags $matchingTags
+      Reset-PreProvHarness -Location 'East US 2' -Groups @{ $derivedRg = @($emptyGuidFallbackJob) }
+      { & (Join-Path $repo 'scripts/Run-AzdPreProvision.ps1') -SubscriptionId $sub -TenantId $tenant } | Should -Throw '*does not match its expected scope and system-assigned identity*'
       $global:PreProvHookState.WizardCalls | Should -Be 0
 
       # 9. Ambiguous candidates (two matching jobs, or lone untagged job with no outputs) -> fail BEFORE wizard
@@ -1035,6 +1096,109 @@ Describe 'Maester 3.0.0 live-promotion candidate, compatibility guards, and offl
       if ($savedAzd) { Set-Item function:global:azd $savedAzd }
       Remove-Module Maester-UpWizard -Force -ErrorAction SilentlyContinue
       Remove-Variable WizardParityState -Scope Global -ErrorAction SilentlyContinue
+    }
+  }
+
+  It 'blocks actual Run-AzdPreProvision to Maester-InfrastructureOwnership handoff when the named environment group changes' {
+    $sub = '11111111-1111-4111-8111-111111111111'
+    $tenant = '22222222-2222-4222-8222-222222222222'
+    $envName = 'Handoff-Test'
+    $derivedRg = 'rg-handoff-test-eastus2'
+
+    $savedEnv = @{}
+    $envNames = @('AZURE_ENV_NAME','AZURE_SUBSCRIPTION_ID','AZURE_TENANT_ID','AZURE_RESOURCE_GROUP','AZURE_LOCATION','MAIL_RECIPIENT','INCLUDE_MAIL_SEND','ENABLE_CUSTOM_TESTS','ENABLE_APPROVED_DRIFT')
+    foreach ($n in $envNames) { $savedEnv[$n] = [Environment]::GetEnvironmentVariable($n); Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
+    $savedAz = (Get-Command az -CommandType Function -ErrorAction SilentlyContinue).ScriptBlock
+    $savedAzd = (Get-Command azd -CommandType Function -ErrorAction SilentlyContinue).ScriptBlock
+
+    $global:OwnershipHandoffState = @{
+      Sub            = $sub
+      Tenant         = $tenant
+      EnvName        = $envName
+      NamedReads     = 0
+      WizardDone     = $false
+      MetadataCalls  = 0
+      OwnershipArmCalls = 0
+    }
+
+    try {
+      $env:AZURE_ENV_NAME = $envName
+      $env:AZURE_SUBSCRIPTION_ID = $sub
+      $env:AZURE_TENANT_ID = $tenant
+      $env:AZURE_LOCATION = 'East US 2'
+      # Process AZURE_RESOURCE_GROUP is intentionally unset to prove the explicit
+      # -ResourceGroupName handoff catches a changed named-environment group.
+
+      function global:az {
+        $a = @($args); $s = $global:OwnershipHandoffState; $global:LASTEXITCODE = 0
+        if ($a[0] -eq 'rest' -and ($a -join ' ') -like "*https://management.azure.com/subscriptions/$($s.Sub)?api-version=2022-12-01*") {
+          return (@{ id = "/subscriptions/$($s.Sub)"; subscriptionId = $s.Sub; tenantId = $s.Tenant; displayName = 'HandoffTest'; state = 'Enabled' } | ConvertTo-Json -Compress)
+        }
+        if ($a[0] -eq 'account' -and $a[1] -eq 'get-access-token') { return 'offline-arm-token' }
+        throw "Unexpected offline az call: $($a -join ' ')"
+      }
+      function global:azd {
+        $a = @($args); $s = $global:OwnershipHandoffState; $global:LASTEXITCODE = 0
+        if ($a[0] -eq 'env' -and $a[1] -eq 'get-values') {
+          $vals = @{ AZURE_ENV_NAME = $s.EnvName; AZURE_SUBSCRIPTION_ID = $s.Sub; AZURE_TENANT_ID = $s.Tenant }
+          if ($s.WizardDone) {
+            if ($a -contains '-e') {
+              $s.NamedReads++
+              # Post-wizard Assert-MaesterPostWizardContext reads the named env first (read #1 -> derivedRg).
+              # Real Initialize-MaesterInfrastructureOwnership reads it next (read #2 -> rg-changed).
+              $vals['AZURE_RESOURCE_GROUP'] = if ($s.NamedReads -ge 2) { 'rg-changed' } else { $derivedRg }
+            }
+            else {
+              $vals['AZURE_RESOURCE_GROUP'] = $derivedRg
+            }
+          }
+          return ($vals | ConvertTo-Json -Compress)
+        }
+        throw "Unexpected offline azd call: $($a -join ' ')"
+      }
+
+      Import-Module (Join-Path $repo 'scripts/vendor/Azd.MaesterHooks/Maester-PreProvision.psm1') -Force
+      Import-Module (Join-Path $repo 'scripts/Maester-KeylessMigration.psm1') -Force
+      Import-Module (Join-Path $repo 'scripts/Maester-ResourceGroupMetadata.psm1') -Force
+      Import-Module (Join-Path $repo 'scripts/vendor/Azd.MaesterHooks/Maester-InfrastructureOwnership.psm1') -Force
+
+      Mock Import-Module {} -ParameterFilter {
+        $Name -like '*Maester-PreProvision.psm1' -or
+        $Name -like '*Maester-KeylessMigration.psm1' -or
+        $Name -like '*Maester-InfrastructureOwnership.psm1' -or
+        $Name -like '*Maester-ResourceGroupMetadata.psm1' -or
+        $Name -like '*Maester-RuntimeCompatibility.psm1'
+      }
+      Mock Invoke-MaesterPreProvision { $global:OwnershipHandoffState.WizardDone = $true }
+      Mock Set-MaesterResourceGroupMetadata { $global:OwnershipHandoffState.MetadataCalls++ }
+      Mock Get-AzCliAccessToken -ModuleName Maester-KeylessMigration { 'offline-arm-token' }
+      Mock Invoke-WebRequest -ModuleName Maester-KeylessMigration {
+        [pscustomobject]@{ StatusCode = 404; Content = '{}' }
+      }
+      Mock Invoke-WebRequest -ModuleName Maester-InfrastructureOwnership {
+        $global:OwnershipHandoffState.OwnershipArmCalls++
+        throw 'Ownership ARM request must not run when explicit ResourceGroupName mismatches'
+      }
+
+      { & (Join-Path $repo 'scripts/Run-AzdPreProvision.ps1') -SubscriptionId $sub -TenantId $tenant } |
+        Should -Throw '*Explicit infrastructure target differs from the selected azd environment*'
+
+      $global:OwnershipHandoffState.NamedReads | Should -BeGreaterOrEqual 2
+      $global:OwnershipHandoffState.OwnershipArmCalls | Should -Be 0
+      $global:OwnershipHandoffState.MetadataCalls | Should -Be 0
+    }
+    finally {
+      foreach ($n in $envNames) {
+        if ($null -eq $savedEnv[$n]) { Remove-Item "Env:$n" -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable($n, $savedEnv[$n]) }
+      }
+      Remove-Item function:az, function:azd -ErrorAction SilentlyContinue
+      if ($savedAz) { Set-Item function:global:az $savedAz }
+      if ($savedAzd) { Set-Item function:global:azd $savedAzd }
+      foreach ($mod in 'Maester-PreProvision','Maester-InfrastructureOwnership','Maester-ResourceGroupMetadata','Maester-KeylessMigration','Maester-SetupHelpers') {
+        Remove-Module $mod -Force -ErrorAction SilentlyContinue
+      }
+      Remove-Variable OwnershipHandoffState -Scope Global -ErrorAction SilentlyContinue
     }
   }
 

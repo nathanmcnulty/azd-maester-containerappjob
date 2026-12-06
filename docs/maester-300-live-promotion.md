@@ -41,7 +41,7 @@ All validation commands below must pass the explicit target parameters (`-Subscr
 
 1. **Exclusive Lab Check & Isolated Target Setup**
    - Confirm active subscription/tenant (`az account show`) matches `sub-patriot-lab` (`43babb60-9e73-4dc8-b769-4401c01aad73`) / tenant `847b5907-ca15-40f4-b171-eb18619dbfab` and no conflicting live Maester lab run is active.
-   - Create an isolated temporary `azd` environment per delivery mode (`INCLUDE_ACR=false` for non-ACR; `INCLUDE_ACR=true` for ACR) with `JOB_TRIGGER_TYPE=Manual`, `INCLUDE_EXCHANGE=false`, `INCLUDE_TEAMS=false`, `INCLUDE_AZURE=false`, `INCLUDE_MAIL_SEND=false`, `INCLUDE_REPORT_SETTINGS_WRITE=false`, `MAIL_RECIPIENT=""`, and `MAESTER_REQUIRE_NO_MAIL=true`.
+   - Create an isolated temporary `azd` environment per delivery mode (`INCLUDE_ACR=false` for non-ACR; `INCLUDE_ACR=true` for ACR) with `WEB_APP_ENABLED=false` (this scoped live lab transparently excludes the optional Easy Auth report viewer), `JOB_TRIGGER_TYPE=Manual`, `INCLUDE_EXCHANGE=false`, `INCLUDE_TEAMS=false`, `INCLUDE_AZURE=false`, `INCLUDE_MAIL_SEND=false`, `INCLUDE_REPORT_SETTINGS_WRITE=false`, `MAIL_RECIPIENT=""`, and `MAESTER_REQUIRE_NO_MAIL=true`. If promoting a viewer-enabled environment (`WEB_APP_ENABLED=true`) instead, Stage A must also record the verified Easy Auth security group object ID (`SECURITY_GROUP_OBJECT_ID`) for Stage B.
    - **Trigger safety**: Keep `JOB_TRIGGER_TYPE=Manual` throughout provisioning, upgrade, and rollback. Bicep applies `Schedule` while image or bundle pins are still placeholders if `JOB_TRIGGER_TYPE=Schedule` is set. Before switching any existing job, quiesce running executions and verify `properties.configuration.triggerType == 'Manual'` with no `scheduleTriggerConfig`. Restore and verify any intended `Schedule` trigger only after validation succeeds.
 2. **Stage A — Working 2.3.0 Baseline (Same Isolated Job & Identity)**
    - From the base `2.3.0` checkout (`947aa005134e38eb20b6f9ea3d95da59f9462e6b`), deploy via normal `azd up` (plan-then-approve exact `planHash`).
@@ -69,7 +69,10 @@ All validation commands below must pass the explicit target parameters (`-Subscr
        4. Quiescent `Manual` job (`properties.configuration.triggerType == 'Manual'`, no `scheduleTriggerConfig`, zero running executions).
        5. Existing delivery configuration matches the Stage A record: for **ACR**, verify `acrName` output and `acrLoginServer` and confirm the existing container image/command match Stage A; for **non-ACR**, verify the baseline bootstrap (`MAESTER_RUNTIME_BOOTSTRAP`, `MAESTER_RUNTIME_STORAGE_ACCOUNT`) and storage target (`STORAGE_ACCOUNT_NAME`, `allowSharedKeyAccess == false`).
    - **Direct `Setup-PostDeploy.ps1` invocation from a clean shell (plan-only first, then exact `-ApprovedPlanHash` apply)**:
-     - Direct script invocation does **not** acquire `azd` hook environment variables merely by switching checkouts or selecting an environment. Explicitly populate the verified per-mode process environment variables, and pass `Setup-PostDeploy.ps1`'s real parameters `-EnvironmentName`, `-SubscriptionId`, `-TenantId`, `-ResourceGroupName`, and explicit `-PermissionProfile` (preserving the recorded Stage A profile even when it differs from `Setup-PostDeploy.ps1`'s `Full` default):
+     - Direct script invocation does **not** acquire `azd` hook environment variables or a process-scoped Microsoft Graph session merely by switching checkouts or selecting an environment.
+     - **Process-scoped Graph session prerequisite**: `Setup-PostDeploy.ps1` enforces `Assert-GraphAccess` (`scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psm1`). In a clean shell, either pass `-AllowInteractiveGraphLogin` on the plan-only call below so it establishes the verified process-scoped session interactively, or establish the matching process-scoped session first (`Connect-MgGraph -TenantId $tenant -ClientId $env:MAESTER_SETUP_CLIENT_ID -Scopes 'Application.Read.All','AppRoleAssignment.ReadWrite.All','DelegatedPermissionGrant.ReadWrite.All','Directory.Read.All','User.Read' -ContextScope Process -NoWelcome`, adding `'Group.Read.All','Application.ReadWrite.All'` if `WEB_APP_ENABLED=true`). Once established in that shell, the `-Apply` call reuses the same process-scoped session non-interactively.
+     - **Viewer scope**: This scoped live lab runs with `WEB_APP_ENABLED=false` (viewer excluded). If running against a viewer-enabled environment (`WEB_APP_ENABLED=true`), also bind the verified Stage A Easy Auth security group by setting `$env:SECURITY_GROUP_OBJECT_ID = '<verified-stage-a-easy-auth-group-id>'` (or passing `-SecurityGroupObjectId`).
+     - Explicitly populate the verified per-mode process environment variables, and pass `Setup-PostDeploy.ps1`'s real parameters `-EnvironmentName`, `-SubscriptionId`, `-TenantId`, `-ResourceGroupName`, and explicit `-PermissionProfile` (preserving the recorded Stage A profile even when it differs from `Setup-PostDeploy.ps1`'s `Full` default):
        ```powershell
        $sub = '43babb60-9e73-4dc8-b769-4401c01aad73'
        $tenant = '847b5907-ca15-40f4-b171-eb18619dbfab'
@@ -80,6 +83,7 @@ All validation commands below must pass the explicit target parameters (`-Subscr
 
        # Explicit verified setup process environment (clean shell does not inherit azd hook env vars)
        $env:AZURE_ENV_NAME = $envName
+       $env:WEB_APP_ENABLED = 'false' # Scoped lab excludes viewer; if 'true', also pass -SecurityGroupObjectId '<verified-group-id>'
        $env:INCLUDE_ACR = $modeIncludeAcr
        if ($modeIncludeAcr -eq 'true') {
          $env:ACR_NAME = '<verified-stage-a-acrName-output>'
@@ -95,15 +99,19 @@ All validation commands below must pass the explicit target parameters (`-Subscr
        $env:INCLUDE_REPORT_SETTINGS_WRITE = 'false'
        $env:MAIL_RECIPIENT = ''
 
-       # 1. Plan-only first (no writes): review target principal, profile, and planned grants
+       # 1. Plan-only first (no writes): establishes the process-scoped Graph session (omit
+       #    -AllowInteractiveGraphLogin if a matching process-scoped session is already active)
+       #    and returns the concrete plan for review.
        $plan = ./scripts/Setup-PostDeploy.ps1 `
          -EnvironmentName $envName `
          -SubscriptionId $sub `
          -TenantId $tenant `
          -ResourceGroupName $rg `
-         -PermissionProfile $stageAPermissionProfile
+         -PermissionProfile $stageAPermissionProfile `
+         -AllowInteractiveGraphLogin
 
-       # 2. After reviewing $plan and repeating the pre-apply verification gate above, apply exact planHash:
+       # 2. After reviewing $plan and repeating the pre-apply verification gate above, apply exact
+       #    planHash in the same shell (reusing the verified process-scoped Graph session):
        ./scripts/Setup-PostDeploy.ps1 `
          -EnvironmentName $envName `
          -SubscriptionId $sub `

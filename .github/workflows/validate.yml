@@ -85,7 +85,15 @@ jobs:
           docker run --rm --network none --env POWERSHELL_TELEMETRY_OPTOUT=1 --env DOTNET_CLI_TELEMETRY_OPTOUT=1
           --mount type=bind,source="${{ github.workspace }}",target=/repo,readonly
           maester-runtime:validation pwsh -NoLogo -NoProfile -Command
-          "Import-Module Pester -RequiredVersion 6.2.0 -Force; Invoke-Pester -Path /repo/tests/Maester300Promotion.Tests.ps1 -CI"
+          'Import-Module Pester -RequiredVersion 6.2.0 -Force;
+          New-Item -ItemType Directory -Path /tmp/pester-results -Force | Out-Null;
+          $cfg = New-PesterConfiguration;
+          $cfg.Run.Path = "/repo/tests/Maester300Promotion.Tests.ps1";
+          $cfg.Run.Exit = $true;
+          $cfg.TestResult.Enabled = $true;
+          $cfg.TestResult.OutputPath = "/tmp/pester-results/testResults.xml";
+          $cfg.Output.Verbosity = "Detailed";
+          Invoke-Pester -Configuration $cfg'
 
   nonacr-runtime:
     runs-on: ubuntu-latest

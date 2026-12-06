@@ -155,7 +155,8 @@ function Resolve-MaesterInventoryTargetJob {
   if ($hasAnyOutput) {
     $parsedPrincipal = [guid]::Empty
     if ($outName -notmatch '^[A-Za-z0-9][A-Za-z0-9-]{0,78}[A-Za-z0-9]$' -or
-        -not [guid]::TryParse($outPrincipal, [ref]$parsedPrincipal)) {
+        -not [guid]::TryParse($outPrincipal, [ref]$parsedPrincipal) -or
+        $parsedPrincipal -eq [guid]::Empty) {
       throw 'Partial or invalid deployment outputs: containerAppJobName and containerAppJobPrincipalId must both identify the target Container App Job.'
     }
     if (-not [string]::IsNullOrWhiteSpace($setupName) -and $setupName -ine $outName) {
@@ -232,6 +233,7 @@ function Resolve-MaesterInventoryTargetJob {
   if ([string]$selected.Id -ine $expectedSelectedId -or
       [string]$selected.Type -ine 'Microsoft.App/jobs' -or
       -not [guid]::TryParse([string]$selected.PrincipalId, [ref]$parsedSelectedPrincipal) -or
+      $parsedSelectedPrincipal -eq [guid]::Empty -or
       [string]$selected.IdentityType -notmatch '(^|,\s*)SystemAssigned($|\s*,)') {
     throw "Selected Container App Job '$($selected.Name)' does not match its expected scope and system-assigned identity."
   }

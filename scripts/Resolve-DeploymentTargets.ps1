@@ -2,11 +2,11 @@ function Assert-MaesterAzdEnvironmentContext {
   [CmdletBinding()]
   param([Parameter(Mandatory)][string]$EnvironmentName)
 
-  if ($env:AZURE_ENV_NAME -and $env:AZURE_ENV_NAME -ine $EnvironmentName) {
+  if ($env:AZURE_ENV_NAME -and $env:AZURE_ENV_NAME -cne $EnvironmentName) {
     throw 'The process Azure environment differs from the requested azd environment.'
   }
   $defaultValues = & azd env get-values --output json | ConvertFrom-Json -AsHashtable
-  if ($LASTEXITCODE -ne 0 -or -not $defaultValues -or $defaultValues['AZURE_ENV_NAME'] -ine $EnvironmentName) {
+  if ($LASTEXITCODE -ne 0 -or -not $defaultValues -or $defaultValues['AZURE_ENV_NAME'] -cne $EnvironmentName) {
     throw 'The default azd environment differs from the requested environment.'
   }
   return $defaultValues
@@ -18,7 +18,7 @@ function Get-MaesterDeploymentValues {
 
   Assert-MaesterAzdEnvironmentContext -EnvironmentName $EnvironmentName | Out-Null
   $values = & azd env get-values -e $EnvironmentName --output json | ConvertFrom-Json -AsHashtable
-  if ($LASTEXITCODE -ne 0 -or -not $values -or $values['AZURE_ENV_NAME'] -ine $EnvironmentName -or
+  if ($LASTEXITCODE -ne 0 -or -not $values -or $values['AZURE_ENV_NAME'] -cne $EnvironmentName -or
       $values['AZURE_SUBSCRIPTION_ID'] -ine $SubscriptionId -or
       ($values['AZURE_RESOURCE_GROUP'] -and $values['AZURE_RESOURCE_GROUP'] -ine $ResourceGroupName)) {
     throw 'The requested azd environment and selected Azure subscription/resource group could not be verified.'
@@ -75,7 +75,7 @@ function Resolve-MaesterPreProvisionContext {
   $namedSub = if ($namedValues -is [Collections.IDictionary] -and $namedValues.Contains('AZURE_SUBSCRIPTION_ID')) { [string]$namedValues['AZURE_SUBSCRIPTION_ID'] } else { '' }
   $namedTenant = if ($namedValues -is [Collections.IDictionary] -and $namedValues.Contains('AZURE_TENANT_ID')) { [string]$namedValues['AZURE_TENANT_ID'] } else { '' }
   if ($LASTEXITCODE -ne 0 -or -not ($namedValues -is [Collections.IDictionary]) -or
-      $namedEnv -ine $EnvironmentName -or $namedSub -ine $SubscriptionId -or $namedTenant -ine $TenantId) {
+      $namedEnv -cne $EnvironmentName -or $namedSub -ine $SubscriptionId -or $namedTenant -ine $TenantId) {
     throw 'The requested azd environment and selected Azure subscription/tenant could not be verified.'
   }
 
@@ -243,17 +243,36 @@ function Resolve-MaesterMainDeploymentTarget {
   $principal = [string]$EnvironmentValues[$PrincipalOutput]
   $parsedPrincipal = [guid]::Empty
   if ($name -notmatch '^[A-Za-z0-9][A-Za-z0-9-]{0,78}[A-Za-z0-9]$' -or
-      -not [guid]::TryParse($principal, [ref]$parsedPrincipal)) {
+      -not [guid]::TryParse($principal, [ref]$parsedPrincipal) -or
+      $parsedPrincipal -eq [guid]::Empty) {
     throw "Deployment outputs $NameOutput and $PrincipalOutput must identify the main runtime resource."
   }
   $id = "/subscriptions/$SubscriptionId/resourceGroups/$ResourceGroupName/providers/$ProviderType/$name"
   $resource = & $GetResource "${id}?api-version=$ApiVersion"
-  if (-not $resource -or $resource.id -ine $id -or $resource.name -ine $name -or
-      $resource.type -ine $ProviderType -or -not $resource.tags -or
-      $resource.tags.workload -ine 'maester' -or $resource.tags.solution -ine $SolutionName -or
-      $resource.tags.environment -ine $EnvironmentName -or $resource.tags.managedBy -ine 'azd' -or
-      [string]$resource.identity.principalId -ine $principal -or
-      [string]$resource.identity.type -notmatch '(^|,\s*)SystemAssigned($|\s*,)') {
+  $getMember = {
+    param($obj, [string]$key)
+    if ($null -eq $obj) { return $null }
+    if ($obj -is [Collections.IDictionary]) {
+      foreach ($k in $obj.Keys) { if ([string]$k -ieq $key) { return $obj[$k] } }
+      return $null
+    }
+    $p = $obj.PSObject.Properties | Where-Object { $_.Name -ieq $key } | Select-Object -First 1
+    if ($null -ne $p) { return $p.Value }
+    return $null
+  }
+  $resId = [string](& $getMember $resource 'id')
+  $resName = [string](& $getMember $resource 'name')
+  $resType = [string](& $getMember $resource 'type')
+  $resTags = & $getMember $resource 'tags'
+  $resIdentity = & $getMember $resource 'identity'
+  if (-not $resource -or $resId -ine $id -or $resName -ine $name -or
+      $resType -ine $ProviderType -or -not $resTags -or
+      [string](& $getMember $resTags 'workload') -ine 'maester' -or
+      [string](& $getMember $resTags 'solution') -ine $SolutionName -or
+      [string](& $getMember $resTags 'environment') -ine $EnvironmentName -or
+      [string](& $getMember $resTags 'managedBy') -ine 'azd' -or
+      [string](& $getMember $resIdentity 'principalId') -ine $principal -or
+      [string](& $getMember $resIdentity 'type') -notmatch '(^|,\s*)SystemAssigned($|\s*,)') {
     throw "The deployed $ProviderType resource '$name' does not match its exact output, scope, tags, and managed identity."
   }
   if ($Kind -eq 'FunctionApp' -and [string]$resource.kind -notmatch '(^|,)functionapp(,|$)') {

@@ -91,7 +91,7 @@ Assert-MaesterRuntimeCompatibility @postCompatParams
 Import-Module (Join-Path $PSScriptRoot 'vendor/Azd.MaesterHooks/Maester-InfrastructureOwnership.psm1') -Force
 $ownership = Initialize-MaesterInfrastructureOwnership -ProjectRoot $projectRoot `
   -EnvironmentName $environmentName -SolutionName 'container-app-job' `
-  -TenantId $TenantId -SubscriptionId $SubscriptionId
+  -TenantId $TenantId -SubscriptionId $SubscriptionId -ResourceGroupName $targetGroup
 Import-Module (Join-Path $PSScriptRoot 'Maester-ResourceGroupMetadata.psm1') -Force
 Set-MaesterResourceGroupMetadata -ProjectRoot $projectRoot `
   -EnvironmentName $environmentName -TenantId $TenantId -SubscriptionId $SubscriptionId `

@@ -34,7 +34,21 @@ Describe 'Actual deployment entrypoint target guards (offline)' {
       }
       throw "Unexpected offline Azure command: $($a -join ' ')"
     }
-    function global:azd { throw "Unexpected offline azd command: $args" }
+    function global:azd {
+      $a = @($args); $s = $global:EntrypointState; $global:LASTEXITCODE = 0
+      if ($a[0] -eq 'env' -and $a[1] -eq 'get-values') {
+        return (@{
+          AZURE_ENV_NAME             = 'selected'
+          AZURE_SUBSCRIPTION_ID      = $s.Sub
+          AZURE_TENANT_ID            = $s.Tenant
+          AZURE_RESOURCE_GROUP       = 'selected-group'
+          containerAppJobName        = 'selected-job'
+          containerAppJobPrincipalId = '33333333-3333-4333-8333-333333333333'
+          acrName                    = 'selectedacr'
+        } | ConvertTo-Json -Compress)
+      }
+      throw "Unexpected offline azd command: $args"
+    }
     function Invoke-GuardedEntrypoint {
       param([string]$Entry, [switch]$NoTenant)
       $p = @{ SubscriptionId = $global:EntrypointState.Sub; ResourceGroupName = 'selected-group' }
@@ -73,7 +87,12 @@ Describe 'Actual deployment entrypoint target guards (offline)' {
       if ($Method -eq 'POST') { return [pscustomobject]@{ name = 'execution-one' } }
       if ($Uri -like '*/executions/*') { return [pscustomobject]@{ properties = [pscustomobject]@{ status = $global:EntrypointState.Status; template = [pscustomobject]@{ containers = @() } } } }
       return [pscustomobject]@{
-        location = 'eastus'; tags = @{}; identity = @{}
+        id       = "/subscriptions/$($global:EntrypointState.Sub)/resourceGroups/selected-group/providers/Microsoft.App/jobs/selected-job"
+        name     = 'selected-job'
+        type     = 'Microsoft.App/jobs'
+        location = 'eastus'
+        tags     = @{ workload = 'maester'; solution = 'container-app-job'; environment = 'selected'; managedBy = 'azd' }
+        identity = @{ type = 'SystemAssigned'; principalId = '33333333-3333-4333-8333-333333333333' }
         properties = [pscustomobject]@{ configuration = [pscustomobject]@{ registries = @() }; template = [pscustomobject]@{ containers = @([pscustomobject]@{ image = 'old'; env = $global:EntrypointState.Env }) } }
       }
     }

@@ -221,10 +221,13 @@ function Add-CompatibilitySwitchBlockers {
   }
 
   $switches = @(
-    @{ Name = 'EnableCustomTests'; Label = 'ENABLE_CUSTOM_TESTS (CustomTests)' }
-    @{ Name = 'EnableApprovedDrift'; Label = 'ENABLE_APPROVED_DRIFT (ApprovedDrift)' }
+    @{ Name = 'EnableCustomTests'; MinPrefix = 'EnableC'; Label = 'ENABLE_CUSTOM_TESTS (CustomTests)' }
+    @{ Name = 'EnableApprovedDrift'; MinPrefix = 'EnableA'; Label = 'ENABLE_APPROVED_DRIFT (ApprovedDrift)' }
   )
   $suffix = if ($ContextLabel) { " on $ContextLabel" } else { '' }
+  # Match PowerShell parameter dash characters (-, U+2013, U+2014, U+2015) and
+  # unambiguous switch binding prefixes without evaluating command expressions.
+  $pattern = '(?i)(?:^|[\s"''`;&|(])[\-\u2013\u2014\u2015]([A-Za-z][A-Za-z0-9_]*)(?::([^\s"''`;&|)]*))?(?=$|[\s"''`;&|)])'
 
   foreach ($token in $Tokens) {
     if ($null -eq $token) { continue }
@@ -234,15 +237,20 @@ function Add-CompatibilitySwitchBlockers {
     $text = [string]$token
     if ([string]::IsNullOrWhiteSpace($text)) { continue }
 
-    foreach ($sw in $switches) {
-      $pattern = '(?i)(?:^|[\s"''`;&|(])-' + $sw.Name + '(?::([^\s"''`;&|)]*))?(?=$|[\s"''`;&|)])'
-      foreach ($match in [regex]::Matches($text, $pattern)) {
-        if (-not $match.Groups[1].Success) {
+    foreach ($match in [regex]::Matches($text, $pattern)) {
+      $paramName = $match.Groups[1].Value
+      foreach ($sw in $switches) {
+        if ($paramName.Length -lt $sw.MinPrefix.Length -or
+            $paramName.Length -gt $sw.Name.Length -or
+            -not $sw.Name.StartsWith($paramName, [StringComparison]::OrdinalIgnoreCase)) {
+          continue
+        }
+        if (-not $match.Groups[2].Success) {
           # Bare switch enables the feature.
           Add-CompatibilityBlockerUnique -Blockers $Blockers -Message "$($sw.Label)$suffix ($SourceName)"
           continue
         }
-        $argVal = $match.Groups[1].Value
+        $argVal = $match.Groups[2].Value
         if ($argVal -ieq '$false' -or $argVal -ieq 'false') {
           continue
         }
