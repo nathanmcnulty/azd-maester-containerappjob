@@ -277,18 +277,18 @@ $requiredModules = @('Az.Accounts', 'Microsoft.Graph.Authentication', 'Pester', 
 
 $useMaester300 = [bool]$EnableMaester300Evidence -or ($moduleVersions['Maester'] -ceq '3.0.0')
 if ($useMaester300) {
-  if (-not [StringComparer]::Ordinal.Equals($PSVersionTable.PSVersion.ToString(), '7.6.6')) {
-    throw 'assessment.v3.candidateEngineRequired'
-  }
-  if ($EnableCustomTests -or $EnableApprovedDrift -or -not [string]::IsNullOrWhiteSpace($env:MAIL_RECIPIENT)) {
-    throw 'assessment.v3.incompatibleOptions'
-  }
   $candidatePin = @($packageLock.packages | Where-Object name -CEQ 'Maester')
   if ($candidatePin.Count -ne 1 -or $candidatePin[0].version -isnot [string] -or
       -not [StringComparer]::Ordinal.Equals($candidatePin[0].version, '3.0.0') -or
       $candidatePin[0].sha256 -isnot [string] -or
       -not [StringComparer]::Ordinal.Equals($candidatePin[0].sha256, '56803C2BFE4091DD25F9A3E2BE5B946805DDC8794D08C24C9835B096EF663C10')) {
     throw 'assessment.v3.candidateLockRequired'
+  }
+  if ($EnableCustomTests -or $EnableApprovedDrift -or -not [string]::IsNullOrWhiteSpace($env:MAIL_RECIPIENT)) {
+    throw 'assessment.v3.incompatibleOptions'
+  }
+  if (-not [StringComparer]::Ordinal.Equals($PSVersionTable.PSVersion.ToString(), '7.6.6')) {
+    throw 'assessment.v3.candidateEngineRequired'
   }
 }
 

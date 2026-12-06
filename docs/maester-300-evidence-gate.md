@@ -1,16 +1,18 @@
 # Maester 3.0.0 Container Apps Job evidence gate
 
-The checked-in lock and deployment entry points select Maester 2.3.0. The
-3.0.0 branch requires the explicit runner switch `-EnableMaester300Evidence`
-and a separately staged lock and immutable runtime containing the exact
-reviewed 3.0.0 package. The bundled launcher accepts the switch on an
-explicit invocation. For a pre-authentication import check, pass
-`-ValidateRuntimeOnly -EnableMaester300Evidence` in that order. Running the switch with the 2.3.0 lock fails before
-authentication. The 3.0.0 candidate disables pack loading, custom suites,
-configuration drift and inline mail. It uses the existing managed-identity
-connection and publication code. The candidate receipt has its own kind,
-`MaesterContainer300Assessment`. The existing production job validator
-continues to qualify the 2.3.0 receipt.
+The checked-in `runtime-packages.lock.json` pins **Maester `3.0.0`** (`56803C2BFE4091DD25F9A3E2BE5B946805DDC8794D08C24C9835B096EF663C10`),
+so normal ACR and non-ACR entry points select the 3.0.0 evidence-gated path automatically without manual switches.
+The explicit runner switch `-EnableMaester300Evidence` remains supported and fails closed before authentication if
+invoked against a `2.3.0` lock. For a pre-authentication import check, pass `-ValidateRuntimeOnly` (or
+`-ValidateRuntimeOnly -EnableMaester300Evidence` in that order). The 3.0.0 candidate disables pack loading,
+custom suites, configuration drift, and inline mail; incompatible `2.3.0` configurations (`MAIL_RECIPIENT`,
+`INCLUDE_MAIL_SEND=true`, custom tests, or approved drift) are blocked before ARM provisioning, consent planning,
+image build, validation, and runtime authentication (`scripts/Maester-RuntimeCompatibility.psm1`). Existing
+deployments requiring those features must retain or roll back `Maester` in `runtime-packages.lock.json` to `2.3.0`
+(`95F720822D04271F5E15F4665BC017111DC72E17B97E5D0525CB4EC2FF5BD0B0`). The candidate uses the existing
+managed-identity connection and publication code, emits receipt kind `MaesterContainer300Assessment` (including
+verified native core controls `MT.1068` and `MT.1069` from `Source = 'Maester'`), and `scripts/Invoke-JobValidation.ps1`
+validates `MaesterContainer300Assessment` when `3.0.0` is locked or `MaesterContainerAssessment` when `2.3.0` is locked.
 
 The gate follows the typed row and counter reconciliation from Function App
 #51 and the JUnit projection exercised in Azure DevOps #46. The runner passes an

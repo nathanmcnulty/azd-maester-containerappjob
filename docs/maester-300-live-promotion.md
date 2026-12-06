@@ -13,40 +13,77 @@ Rather than reimplementing qualification or evidence gates, this branch integrat
 - **PR #68** (`7fadb4dca5f9b8857947032d098a74a2ee8eba38`) — deterministic offline bundle assembly, verified bundled engine execution, and Maester 3.0.0 native/Pester/missing-Pester pilot qualification (`tests/Invoke-Maester300Pilot.ps1`).
 - **PR #69** (`4f3edd88aa90910dd62657f9b8869d03a626d72b`) — typed result/counter reconciliation, exact JSON/HTML/JUnit artifact binding, pinned `ReportTemplate.html` verification, verified HTML snapshot publication, and `MaesterContainer300Assessment` receipt emission (`tests/Invoke-Maester300EvidenceQualification.ps1`).
 
-## Normal `azd` Entry, Consent Boundary, and Rollback to 2.3.0
+## Normal `azd` Entry, Compatibility Guard, Core Controls, and Rollback to 2.3.0
 
 - **Normal `azd` entry**: Both ACR (`Dockerfile` `CMD ["/bin/sh", "/opt/maester/Start-MaesterContainerJob.sh", "acr"]`) and non-ACR (`scripts/Start-MaesterRuntimeBootstrap.sh`) run the Maester 3.0.0 evidence-gated path automatically when `runtime-packages.lock.json` pins `Maester 3.0.0` with the exact reviewed SHA-256. No manual CLI switches are required; `-EnableMaester300Evidence` remains supported and still fails closed if invoked against a `2.3.0` lock.
-- **Receipt consumer**: `Assert-MaesterValidationReceipt` (`scripts/Maester.AssessmentEvidence.psm1`) and `scripts/Invoke-JobValidation.ps1` validate `MaesterContainer300Assessment` receipts (including `RunId`, `Counts`, `ReportSha256`, `JsonSha256`, `JunitSha256`, and disabled inline mail) when `3.0.0` is locked, and continue to validate `MaesterContainerAssessment` receipts when `2.3.0` is locked.
-- **Consent and permissions**: Vendored `maester-azd-hooks` `3.1.1` (`def75ea1d03636ebae234c5e0b9c0fda25f0f9bf`) and `graph-delegated-authentication` `1.1.0` (`552ade2f0267e6872bd681f9a1d8a67ac72d055b`) remain untouched. Setup still requires explicit read-only planning and exact plan-hash approval (`-Apply -ApprovedPlanHash` or interactive confirmation). No silent Graph or Azure RBAC grant expansion is introduced; the 3.0 permission delta (`AccessReview.Read.All`, `DeviceManagementApps.Read.All` vs 2.3 host `Policy.Read.DeviceConfiguration`, `Sites.Read.All`) remains a review input for live validation.
-- **Safe offline rollback to `2.3.0`**: Reverting the `Maester` entry in `runtime-packages.lock.json` to `2.3.0` (`95F720822D04271F5E15F4665BC017111DC72E17B97E5D0525CB4EC2FF5BD0B0`) restores the `2.3.0` runner path and `MaesterContainerAssessment` receipt contract without code changes.
+- **Pre-provision / pre-consent / pre-activation compatibility guard (`scripts/Maester-RuntimeCompatibility.psm1`)**: Existing configurations that rely on inline mail (`MAIL_RECIPIENT`, `INCLUDE_MAIL_SEND=true`), custom test packages (`-EnableCustomTests`), or approved drift (`-EnableApprovedDrift`) are **not** supported on Maester 3.0.0. `Run-AzdPreProvision.ps1`, `Setup-PostDeploy.ps1`, `Build-MaesterImage.ps1`, `Invoke-JobValidation.ps1`, and `Invoke-MaesterContainerJob.ps1` fail closed **before** ARM provisioning, Graph sign-in/consent, image build, job activation, or runtime authentication (`compatibility.v3.incompatibleConfiguration` / `validation.mailMustBeDisabled` / `assessment.v3.incompatibleOptions`). No silent downgrade occurs; affected environments must retain or roll back `Maester` in `runtime-packages.lock.json` to `2.3.0` (`95F720822D04271F5E15F4665BC017111DC72E17B97E5D0525CB4EC2FF5BD0B0`).
+- **Core control binding**: `Get-Maester300AssessmentEvidence` and `Assert-MaesterValidationReceipt` bind `MaesterContainer300Assessment` to the reviewed core native controls `MT.1068` (`tests/maester/entra/Test.MT.1068.ps1`) and `MT.1069` (`tests/maester/entra/Test.MT.1069.ps1`) with `Format = 'Native'`, `Source = 'Maester'`, and `Passed`/`Failed` outcome, preventing partial assessments from qualifying.
+- **Receipt consumer**: `Assert-MaesterValidationReceipt` (`scripts/Maester.AssessmentEvidence.psm1`) and `scripts/Invoke-JobValidation.ps1` validate `MaesterContainer300Assessment` receipts (including `CoreCases`, `RunId`, `Counts`, `ReportSha256`, `JsonSha256`, `JunitSha256`, and disabled inline mail) when `3.0.0` is locked, and continue to validate `MaesterContainerAssessment` receipts when `2.3.0` is locked.
+- **Safe offline rollback to `2.3.0`**: Reverting the `Maester` entry in `runtime-packages.lock.json` to `2.3.0` (`95F720822D04271F5E15F4665BC017111DC72E17B97E5D0525CB4EC2FF5BD0B0`) restores the `2.3.0` runner path, `2.3.0` feature compatibility (inline mail, custom tests, approved drift), and `MaesterContainerAssessment` receipt contract without code changes.
+
+## Graph Application-Role Profile Mapping and Grant Accounting
+
+Vendored `maester-azd-hooks` `3.1.1` (`def75ea1d03636ebae234c5e0b9c0fda25f0f9bf`) and `graph-delegated-authentication` `1.1.0` (`552ade2f0267e6872bd681f9a1d8a67ac72d055b`) remain untouched. Setup still plans against `scripts/vendor/Azd.MaesterHooks/Maester-GraphPermissions.json` (`maesterVersion: 2.3.0`), requires exact `planHash` approval, and **preserves existing `appRoleAssignments`** (including pre-existing optional `Mail.Send` or `ReportSettings.ReadWrite.All` grants even when `INCLUDE_MAIL_SEND=false` or `INCLUDE_REPORT_SETTINGS_WRITE=false`).
+
+| Profile | Application Roles Planned | Maester 3.0.0 Control & Expected-Skip Mapping |
+| --- | --- | --- |
+| `Minimal` | 8 core read roles (`Directory.Read.All`, `DirectoryRecommendations.Read.All`, `IdentityRiskEvent.Read.All`, `Policy.Read.All`, `Policy.Read.ConditionalAccess`, `RoleManagement.Read.All`, `Reports.Read.All`, `UserAuthenticationMethod.Read.All`) | Core controls `MT.1068` and `MT.1069` execute natively. Intune, SharePoint, ThreatHunting, EntitlementManagement, DeviceRegistration, AccessReview, and DeviceManagementApps controls surface as expected skips/unverified coverage. |
+| `Full` | 27 read roles (25 upstream 2.3.0 defaults + `Policy.Read.DeviceConfiguration` + `Sites.Read.All`) | `Policy.Read.DeviceConfiguration` remains required for app-only `MT.1061`, `MT.1070`, `MT.1090`, `MT.1091` (`GET beta/policies/deviceRegistrationPolicy`). `Sites.Read.All` remains required for app-only `MT.1106`. `AccessReview.Read.All` (`Test-MtCisGuestAccessReviews`, `Test-MtCisPrivilegedRoleAccessReviews`) and `DeviceManagementApps.Read.All` (`Test-MtAppleVolumePurchaseProgramToken`) are **not** granted; those controls surface as expected skips/unauthorized unless separately reviewed and approved. |
+| `Extended` (legacy) | 19 legacy read roles | Retained for explicit legacy compatibility; lacks `AuditLog.Read.All`, `EntitlementManagement.Read.All`, `NetworkAccess.Read.All`, `OnPremDirectorySynchronization.Read.All`, `OrgSettings-*.Read.All`, `Policy.Read.DeviceConfiguration`, `RoleManagementAlert.Read.Directory`, `Sites.Read.All`, plus the two ungranted 3.0.0 roles above. |
+
+- **Mandatory grant accounting**: Record the managed identity's complete Microsoft Graph `appRoleAssignments` list (assignment IDs and `appRoleId` values) **before upgrade (2.3.0 baseline)**, **after 3.0.0 promotion**, and **immediately after 2.3.0 rollback** (do not rely on final teardown to establish rollback state). Reconcile any grant differences only via separately approved, deployment-owned changes. Operator storage roles (`Storage Blob Data Contributor` on `runtime`, `Storage Blob Data Reader` on the storage account) must be recorded separately from the Container App Job's managed-identity roles.
 
 ## Live Lab Validation Plan (`sub-patriot-lab`)
 
-> **Execution status:** Deferred to the coordinator after independent Astra exact-head review and an exclusive lab check. No Azure or tenant writes were performed in this turn. Read-only Azure CLI check confirmed `sub-patriot-lab` (`43babb60-9e73-4dc8-b769-4401c01aad73`, tenant `847b5907-ca15-40f4-b171-eb18619dbfab`) is `Enabled` and active.
+> **Execution status:** Deferred to the coordinator after independent Astra exact-head review, green CI, and an exclusive lab check. No Azure or tenant writes were performed in this builder turn.
 
-1. **Exclusive Lab Check & Read-Only Workload Selection**
+All commands below must pass the explicit target parameters (`-SubscriptionId`, `-TenantId`, `-ResourceGroupName`, `-ContainerAppJobName`) and run against the **checkout matching the artifact under test** so `Invoke-JobValidation.ps1` binds `RunnerSha256`, `GateSha256`, and `PackageLockSha256` to that exact revision.
+
+1. **Exclusive Lab Check & Isolated Target Setup**
    - Confirm active subscription/tenant (`az account show`) matches `sub-patriot-lab` (`43babb60-9e73-4dc8-b769-4401c01aad73`) / tenant `847b5907-ca15-40f4-b171-eb18619dbfab` and no conflicting live Maester lab run is active.
-   - Select an isolated temporary `azd` environment (e.g., `maester300-lab-<stamp>`) with `JOB_TRIGGER_TYPE=Manual`, `INCLUDE_EXCHANGE=false`, `INCLUDE_TEAMS=false`, `INCLUDE_AZURE=false`, `INCLUDE_MAIL_SEND=false`, `INCLUDE_REPORT_SETTINGS_WRITE=false`, `MAIL_RECIPIENT=""`, and `MAESTER_REQUIRE_NO_MAIL=true`.
-   - Test both delivery modes cleanly: non-ACR keyless bundle (`INCLUDE_ACR=false`) and ACR digest-pinned image (`INCLUDE_ACR=true`), with private Blob destinations (`archive`, `latest`) and optional private EasyAuth Web App (`INCLUDE_WEB_APP`).
-2. **Managed Identity & Scoped Permissions (Plan-Then-Approve)**
-   - Run normal `azd up` (or `azd provision` + `scripts/Setup-PostDeploy.ps1` plan-only first) and inspect the emitted `DeploymentSetupAccess` JSON plan and `planHash`.
-   - Confirm only the deployment's system-assigned managed identity is targeted, Graph roles match the reviewed profile (`Minimal` or `Full`, read-only, zero write/MailSend grants), Storage Blob Data Contributor/Reader roles are scoped strictly to the deployment storage account/containers, and no existing unrelated grants are altered.
-   - Approve the exact `planHash` explicitly.
-3. **ACR Image / Non-ACR Bundle Build & Readback Verification**
-   - **Non-ACR**: Verify `Publish-MaesterRuntimeFiles` uploads `bundles/<sha256>.zip` to the private `runtime` container with `If-None-Match: *`, verifies exact SHA-256 readback, and updates the job env to that exact bundle digest. Confirm storage account has `allowSharedKeyAccess=false`.
-   - **ACR**: Run `scripts/Build-MaesterImage.ps1`, record the exact pushed image digest (`<acr>.azurecr.io/maester@sha256:...`), verify `Test-ContainerRuntime.ps1` and `Start-MaesterContainerJob.sh acr -ValidateRuntimeOnly` against the built image, and confirm the Container App Job template references the immutable `@sha256:` digest.
-4. **Native Run Evidence & Private Report Destinations Readback**
-   - Execute `scripts/Invoke-JobValidation.ps1 -RequireNoMail -PassThru` against the deployed job.
-   - Confirm execution succeeds and `Assert-MaesterValidationReceipt` validates `validation-receipts/<executionName>.json` with `Kind: MaesterContainer300Assessment`, `Runtime.PowerShell: 7.6.6`, `Runtime.Modules.Maester: 3.0.0`, `Source.RunnerSha256`/`GateSha256`/`PackageLockSha256` matching this commit, `Assessment.Counts.ErrorCount == 0`, executed controls > 0, and non-empty 64-hex `ReportSha256`, `JsonSha256`, `JunitSha256`.
-   - Read back the private `archive/maester-report-*.html.gz` (decompressed), `latest/latest.html`, and (if enabled) Web App `index.html` using authenticated operator credentials and verify all byte SHA-256 digests equal `Assessment.ReportSha256`.
-5. **Idempotent Rerun Verification**
-   - Trigger a second execution via `scripts/Invoke-JobValidation.ps1 -RequireNoMail -PassThru`.
-   - Confirm a fresh execution name, fresh `Assessment.RunId`, fresh receipt at `validation-receipts/<executionName-2>.json`, and updated `latest.html` matching the second receipt's `ReportSha256` without duplicating grants or breaking storage state.
-6. **Live Rollback Rehearsal to `2.3.0`**
-   - Record the verified `3.0.0` image/bundle digest and receipt.
-   - Switch the isolated lab job back to the verified `2.3.0` lock/image/bundle tuple (`Maester 2.3.0`, SHA-256 `95F720822D04271F5E15F4665BC017111DC72E17B97E5D0525CB4EC2FF5BD0B0`), run `scripts/Invoke-JobValidation.ps1 -RequireNoMail -PassThru`, and verify a fresh `MaesterContainerAssessment` receipt (`Runtime.Modules.Maester: 2.3.0`) and verified report publication.
-7. **Exact Cleanup Verification**
-   - Run `azd down --force --purge` (driving `Run-AzdPreDown.ps1` and `Run-AzdPostDown.ps1` with explicit cleanup plan approval) and confirm owned Entra app/SP/grants, RBAC assignments, and the temporary resource group are completely removed with zero lingering lab resources.
+   - Create an isolated temporary `azd` environment per delivery mode (`INCLUDE_ACR=false` for non-ACR; `INCLUDE_ACR=true` for ACR) with `JOB_TRIGGER_TYPE=Manual`, `INCLUDE_EXCHANGE=false`, `INCLUDE_TEAMS=false`, `INCLUDE_AZURE=false`, `INCLUDE_MAIL_SEND=false`, `INCLUDE_REPORT_SETTINGS_WRITE=false`, `MAIL_RECIPIENT=""`, and `MAESTER_REQUIRE_NO_MAIL=true`.
+   - **Trigger safety**: Keep `JOB_TRIGGER_TYPE=Manual` throughout provisioning, upgrade, and rollback. Bicep applies `Schedule` while image or bundle pins are still placeholders if `JOB_TRIGGER_TYPE=Schedule` is set. Before switching any existing job, quiesce running executions and verify `properties.configuration.triggerType == 'Manual'` with no `scheduleTriggerConfig`. Restore and verify any intended `Schedule` trigger only after validation succeeds.
+2. **Stage A — Working 2.3.0 Baseline (Same Isolated Job & Identity)**
+   - From the base `2.3.0` checkout (`947aa005134e38eb20b6f9ea3d95da59f9462e6b`), deploy via normal `azd up` (plan-then-approve exact `planHash`).
+   - Record: base commit SHA, checkout `RunnerSha256`/`GateSha256`/`PackageLockSha256`, job principal ID, effective job command/env/trigger, full `appRoleAssignments` inventory (IDs + `appRoleId`s), operator vs job storage RBAC inventory, and:
+     - **ACR**: exact digest applied by normal `Setup-PostDeploy.ps1` (`<acr>.azurecr.io/maester@sha256:...`) and installed OS package inventory (`dpkg-query -W`) retained for rollback.
+     - **Non-ACR**: exact private bundle blob name (`bundles/<sha256>.zip`), SHA-256, size, and independent readback comparison against a ZIP built from the unmodified `2.3.0` checkout lock.
+   - Validate the `2.3.0` baseline using the **matching `2.3.0` checkout's** validator:
+     ```powershell
+     ./scripts/Invoke-JobValidation.ps1 `
+       -SubscriptionId '43babb60-9e73-4dc8-b769-4401c01aad73' `
+       -TenantId '847b5907-ca15-40f4-b171-eb18619dbfab' `
+       -ResourceGroupName '<rg-name>' `
+       -ContainerAppJobName '<job-name>' `
+       -RequireNoMail -PassThru
+     ```
+   - Confirm fresh `MaesterContainerAssessment` receipt (`Runtime.Modules.Maester: 2.3.0`) and matching private report bytes.
+3. **Stage B — Candidate 3.0.0 Promotion (Same Isolated Job & Identity)**
+   - Quiesce active executions and verify `triggerType == 'Manual'`.
+   - Switch to the candidate `3.0.0` checkout at the exact reviewed PR #70 SHA and run normal postprovision (`Setup-PostDeploy.ps1` plan-then-approve).
+   - **ACR**: Exercise the **exact image digest produced and applied by normal `Setup-PostDeploy.ps1`** — do **not** re-run `Build-MaesterImage.ps1` afterward (which would overwrite the postprovision digest). Record the exact digest and OS package inventory.
+   - **Non-ACR**: Verify `Publish-MaesterRuntimeFiles` uploads `bundles/<sha256>.zip` with `If-None-Match: *`, confirm `allowSharedKeyAccess=false`, reproduce the ZIP from the **unmodified candidate checkout lock**, and compare with private Blob readback.
+   - Record the post-promotion `appRoleAssignments` inventory and compare against the `2.3.0` baseline.
+4. **Stage C — Two Normal Candidate 3.0.0 Executions per Mode**
+   - From the candidate `3.0.0` checkout, run execution #1:
+     ```powershell
+     ./scripts/Invoke-JobValidation.ps1 `
+       -SubscriptionId '43babb60-9e73-4dc8-b769-4401c01aad73' `
+       -TenantId '847b5907-ca15-40f4-b171-eb18619dbfab' `
+       -ResourceGroupName '<rg-name>' `
+       -ContainerAppJobName '<job-name>' `
+       -RequireNoMail -PassThru
+     ```
+   - Verify sanitized `MaesterContainer300Assessment` receipt: `Runtime.PowerShell == '7.6.6'`, `Runtime.Modules.Maester == '3.0.0'`, exact candidate `Source` hashes, `CoreCases['MT.1068']` and `CoreCases['MT.1069']` in `Passed`/`Failed`, reviewed coverage/skip reasons, `ErrorCount == 0`, `Publication.Mail == 'Disabled'`, and 64-hex `ReportSha256`, `JsonSha256`, `JunitSha256`.
+   - **Before** starting execution #2, read back and SHA-256 hash: (1) decompressed `archive/maester-report-*.html.gz`, (2) `latest/latest.html`, and (3) authenticated Web App `index.html` (wherever viewer support is claimed). Confirm all three equal execution #1's `Assessment.ReportSha256`.
+   - Run execution #2 via the same `Invoke-JobValidation.ps1` command and confirm a distinct execution name, distinct `Assessment.RunId`, fresh receipt, and updated `latest/latest.html` + archive + Web App matching execution #2's `Assessment.ReportSha256`.
+5. **Stage D — Live Rollback to Retained 2.3.0 Artifact (Before Cleanup)**
+   - Quiesce executions and verify `triggerType == 'Manual'`.
+   - Restore the retained `2.3.0` artifact (exact retained ACR `@sha256:` digest or retained non-ACR `2.3.0` bundle pin) on the **same isolated job** and switch to the **matching `2.3.0` checkout**.
+   - Run `scripts/Invoke-JobValidation.ps1` with all mandatory parameters (`-SubscriptionId`, `-TenantId`, `-ResourceGroupName`, `-ContainerAppJobName`, `-RequireNoMail`, `-PassThru`).
+   - Confirm a fresh `MaesterContainerAssessment` receipt (`Runtime.Modules.Maester: 2.3.0`), matching private report bytes, `appRoleAssignments` matching the `2.3.0` baseline, and intended trigger/compatibility configuration.
+6. **Stage E — Exact Owned-Resource Cleanup Verification**
+   - Only after Stage D rollback is proven, run `azd down --force --purge` (driving `Run-AzdPreDown.ps1` and `Run-AzdPostDown.ps1` with explicit cleanup plan approval) and confirm owned Entra app/SP/grants, RBAC assignments, and the temporary resource group are completely removed with zero lingering lab resources.
 
 ## Sibling Repository Dependency Reconciliation (Read-Only Snapshot)
 

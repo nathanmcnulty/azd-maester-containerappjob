@@ -42,11 +42,62 @@ function Protect-MaesterTransport {
   & (Get-Module Maester) {
     param($Attempts)
     $script:TransportAttempts = $Attempts
-    foreach ($command in 'Invoke-WebRequest','Invoke-RestMethod','Invoke-MgGraphRequest','Connect-MgGraph','Connect-AzAccount','Send-MtMail','Install-MtPack','Restore-MtPack') {
+    foreach ($command in 'Invoke-WebRequest','Invoke-RestMethod','Connect-MgGraph','Connect-AzAccount','Send-MtMail','Install-MtPack','Restore-MtPack') {
       Set-Item -Path "function:script:$command" -Value {
         $script:TransportAttempts.Add($MyInvocation.MyCommand.Name)
         throw 'Offline fixture transport forbidden.'
       }
+    }
+    Set-Item -Path 'function:script:Invoke-MgGraphRequest' -Value {
+      param([string]$Uri, [string]$OutputType)
+      if ($Uri -ceq '/v1.0/organization/22222222-3333-4444-8555-666666666666/branding/localizations/default/bannerLogo') {
+        return [pscustomobject]@{ IsSuccessStatusCode = $false }
+      }
+      $script:TransportAttempts.Add("Invoke-MgGraphRequest:$Uri")
+      throw 'Offline fixture transport forbidden.'
+    }
+    Set-Item -Path 'function:script:Test-MtConnection' -Value {
+      param([string]$Service = 'Graph', [switch]$Details)
+      if ($Details) { return [pscustomobject]@{ Graph = $true } }
+      return ($Service -ceq 'Graph')
+    }
+    Set-Item -Path 'function:script:Get-MgContext' -Value {
+      return [pscustomobject]@{ TenantId = '22222222-3333-4444-8555-666666666666'; Account = 'offline-fixture@example.invalid'; Environment = 'Global' }
+    }
+    Set-Item -Path 'function:script:Read-MtTenantContext' -Value {
+      return [pscustomobject]@{
+        TenantId         = '22222222-3333-4444-8555-666666666666'
+        TenantName       = 'Offline Fixture Tenant'
+        PrimaryDomain    = 'offline.example.invalid'
+        Account          = 'offline-fixture@example.invalid'
+        AuthType         = 'AppOnly'
+        TenantType       = 'Workforce'
+        TenantTypeSource = 'Config'
+        Cloud            = 'Commercial'
+        CloudSource      = 'Assumed'
+        Services         = [ordered]@{ Graph = $true }
+        Licenses         = [ordered]@{ State = 'Known'; ServicePlanNames = @(); ServicePlanIds = @(); SkuIds = @(); Source = 'Config' }
+        Platform         = 'Linux'
+      }
+    }
+    Set-Item -Path 'function:script:Invoke-MtGraphRequest' -Value {
+      param([string]$RelativeUri, [string]$ApiVersion)
+      if ($RelativeUri -ceq 'policies/authorizationPolicy?$select=defaultUserRolePermissions' -and $ApiVersion -ceq 'beta') {
+        return [pscustomobject]@{
+          defaultUserRolePermissions = [pscustomobject]@{
+            allowedToCreateTenants        = $false
+            allowedToCreateSecurityGroups = $false
+          }
+        }
+      }
+      if ($RelativeUri -ceq 'organization') {
+        return [pscustomobject]@{ id = '22222222-3333-4444-8555-666666666666'; displayName = 'Offline Fixture Tenant' }
+      }
+      if ($RelativeUri -ceq 'subscribedSkus') {
+        return @()
+      }
+      $script:TransportAttempts.Add("Invoke-MtGraphRequest:$RelativeUri")
+      throw "Offline fixture Graph stub only permits core authorizationPolicy query; got '$RelativeUri'."
     }
   } $transport
 }
@@ -185,13 +236,24 @@ function Invoke-Maester {
   $parameters = @{} + $PSBoundParameters
   $parameters.Path = $tests
   $parameters.ExcludeTestId = @('GATE.1002')
+  $selectedIds = @('MT.1068','MT.1069','GATE.1001','GATE.1002','GATE.1003','GATE.1004','GATE.1005','GATE.1006')
+  $skipBuiltIn = $false
   if ($state.Mode -eq 'clean') { $parameters.ExcludeTestId += 'GATE.1004','GATE.1006' }
   if ($state.Mode -eq 'native-error') { $parameters.ExcludeTestId = @() }
-  if ($state.Mode -eq 'no-executed') { $parameters.ExcludeTestId += 'GATE.1001','GATE.1003','GATE.1004','GATE.1006' }
+  if ($state.Mode -eq 'no-executed') { $parameters.ExcludeTestId += 'MT.1068','MT.1069','GATE.1001','GATE.1003','GATE.1004','GATE.1006' }
+  if ($state.Mode -eq 'missing-core') { $skipBuiltIn = $true; $selectedIds = @() }
+  if ($state.Mode -eq 'missing-one-core') { $parameters.ExcludeTestId += 'MT.1069' }
   Protect-MaesterTransport
   $env:MAESTER_EVIDENCE_FIXTURE_SLOW = if ($state.Mode -ceq 'stale-junit') { '1' } else { '0' }
   $state.InPackage = $true
-  try { $result = Maester\Invoke-Maester @parameters -SkipBuiltIn -NoLogo -OutputMode Plain }
+  try {
+    if ($skipBuiltIn) {
+      $result = Maester\Invoke-Maester @parameters -SkipBuiltIn -NoLogo -OutputMode Plain
+    }
+    else {
+      $result = Maester\Invoke-Maester @parameters -TestId $selectedIds -NoLogo -OutputMode Plain
+    }
+  }
   finally { $state.InPackage = $false }
   $jsonPath = Join-Path $OutputFolder 'assessment.json'
   $htmlPath = Join-Path $OutputFolder 'assessment.html'
@@ -204,6 +266,10 @@ function Invoke-Maester {
       if ($row.Result -cne 'Error' -or -not $xml.SelectSingleNode('//testcase[contains(@name,"GATE.1002:")]/skipped')) {
         throw 'Expected a typed native error projected as JUnit skipped.'
       }
+    }
+    'spoofed-core-source' {
+      $coreRow = $result.Tests | Where-Object Id -CEQ 'MT.1068'
+      $coreRow.Source = 'Custom'
     }
     'forged-count' { $result.FailedCount = 0 }
     'root-array' {
@@ -376,14 +442,15 @@ if ($Scenario -ceq 'MissingPester') {
   $null = & $runner -EnableMaester300Evidence
   $receipt = $state.Receipt
   if ($state.Uploads.Count -ne 4 -or $receipt.Kind -cne 'MaesterContainer300Assessment' -or
-      $receipt.Assessment.Counts.PassedCount -ne 2 -or $receipt.Assessment.Counts.FailedCount -ne 1 -or
-      $receipt.Assessment.Counts.InvestigateCount -ne 1 -or $receipt.Assessment.Counts.SkippedCount -ne 1 -or $receipt.Assessment.Counts.NotRunCount -ne 1) {
-    throw 'Expected mixed policy evidence, three reports and one receipt.'
+      $receipt.Assessment.Counts.PassedCount -ne 4 -or $receipt.Assessment.Counts.FailedCount -ne 1 -or
+      $receipt.Assessment.Counts.InvestigateCount -ne 1 -or $receipt.Assessment.Counts.SkippedCount -ne 1 -or
+      $receipt.Assessment.CoreCases.'MT.1068' -cne 'Passed' -or $receipt.Assessment.CoreCases.'MT.1069' -cne 'Passed') {
+    throw 'Expected mixed policy evidence with verified core controls, three reports and one receipt.'
   }
   if ($state.PublishedHashes.Count -ne 3 -or @($state.PublishedHashes | Where-Object { $_ -ine $receipt.Assessment.ReportSha256 }).Count) {
     throw 'Published report bytes differ from the attested HTML.'
   }
-  Write-Output 'Accepted mixed Native/Pester results with policy and Investigate findings.'
+  Write-Output 'Accepted mixed Native/Pester results with core controls, policy and Investigate findings.'
   # Also verify normal azd entry (no -EnableMaester300Evidence switch) with the pinned 3.0.0 lock.
   $state.Mode = 'clean'
   $state.Uploads.Clear()
@@ -392,20 +459,21 @@ if ($Scenario -ceq 'MissingPester') {
   $null = & $runner
   $counts = $state.Receipt.Assessment.Counts
   if ($state.Uploads.Count -ne 4 -or $state.Receipt.Kind -cne 'MaesterContainer300Assessment' -or
-      $counts.PassedCount -ne 2 -or $counts.FailedCount -ne 0 -or $counts.InvestigateCount -ne 0 -or $counts.ErrorCount -ne 0) {
+      $counts.PassedCount -ne 4 -or $counts.FailedCount -ne 0 -or $counts.InvestigateCount -ne 0 -or $counts.ErrorCount -ne 0 -or
+      $state.Receipt.Assessment.CoreCases.'MT.1068' -cne 'Passed' -or $state.Receipt.Assessment.CoreCases.'MT.1069' -cne 'Passed') {
     throw 'Expected normal pinned 3.0.0 entry to publish verified clean evidence.'
   }
-  Write-Output 'Accepted normal pinned 3.0.0 entry (without -EnableMaester300Evidence) with two passes and zero errors.'
+  Write-Output 'Accepted normal pinned 3.0.0 entry (without -EnableMaester300Evidence) with core controls and zero errors.'
   $state.Mode = 'clean'
   $state.Uploads.Clear()
   $state.PublishedHashes.Clear()
   $null = & $runner -EnableMaester300Evidence
   $counts = $state.Receipt.Assessment.Counts
-  if ($state.Uploads.Count -ne 4 -or $counts.PassedCount -ne 2 -or
+  if ($state.Uploads.Count -ne 4 -or $counts.PassedCount -ne 4 -or
       $counts.FailedCount -ne 0 -or $counts.InvestigateCount -ne 0 -or $counts.ErrorCount -ne 0) {
     throw 'Expected a clean publication with executed passes.'
   }
-  Write-Output 'Accepted a clean run with two passes and zero Failed, Investigate or Error rows.'
+  Write-Output 'Accepted a clean run with core controls, four passes and zero Failed, Investigate or Error rows.'
   $state.Mode = 'rewrite-after-validation'
   $state.Uploads.Clear()
   $state.PublishedHashes.Clear()
@@ -463,6 +531,9 @@ if ($Scenario -ceq 'MissingPester') {
     'stale-junit' = 'junitMismatch'
     'error-stream' = 'unexpectedOutput'
     'no-executed' = 'noExecutedControls'
+    'missing-core' = 'coreNotExecuted'
+    'missing-one-core' = 'coreNotExecuted'
+    'spoofed-core-source' = 'coreNotExecuted'
   }
   foreach ($mode in $cases.Keys) { Assert-Rejected $mode "assessment.v3.$($cases[$mode])" }
 }

@@ -7,6 +7,11 @@ $script:CoreCases = [ordered]@{
   'MT.1069' = 'Maester/Entra/Test-MtSecurityGroupCreationRestricted.Tests.ps1'
 }
 
+$script:V3CoreCases = [ordered]@{
+  'MT.1068' = 'tests/maester/entra/Test.MT.1068.ps1'
+  'MT.1069' = 'tests/maester/entra/Test.MT.1069.ps1'
+}
+
 function Get-EvidenceCount {
   param($Value)
   if ($null -eq $Value -or $Value -is [bool] -or $Value -is [string] -or
@@ -180,7 +185,8 @@ function Assert-MaesterValidationReceipt {
     Assert-EvidenceObject $r.Runtime @('PowerShell','DotNet','Edition','OS','Architecture','Modules')
     Assert-EvidenceObject $r.Runtime.Modules @($ExpectedModules.Keys)
     if ($isV3) {
-      Assert-EvidenceObject $r.Assessment @('Outcome','Counts','RunId','ReportSha256','JsonSha256','JunitSha256')
+      Assert-EvidenceObject $r.Assessment @('Outcome','Counts','CoreCases','RunId','ReportSha256','JsonSha256','JunitSha256')
+      Assert-EvidenceObject $r.Assessment.CoreCases @($script:V3CoreCases.Keys)
     }
     else {
       Assert-EvidenceObject $r.Assessment @('Outcome','Counts','CoreCases','JunitErrors','JunitTests','ReportSha256','JunitSha256')
@@ -196,6 +202,7 @@ function Assert-MaesterValidationReceipt {
     Assert-EvidenceStrings $r.Runtime.Modules @($ExpectedModules.Keys)
     if ($isV3) {
       Assert-EvidenceStrings $r.Assessment @('Outcome','RunId','ReportSha256','JsonSha256','JunitSha256')
+      Assert-EvidenceStrings $r.Assessment.CoreCases @($script:V3CoreCases.Keys)
     }
     else {
       Assert-EvidenceStrings $r.Assessment @('Outcome','ReportSha256','JunitSha256')
@@ -221,7 +228,8 @@ function Assert-MaesterValidationReceipt {
     if ($isV3) {
       $runGuid = [guid]::Empty
       if ($a.RunId.Length -ne 36 -or -not [guid]::TryParseExact($a.RunId, 'D', [ref]$runGuid) -or $runGuid -eq [guid]::Empty) { throw 'runid' }
-      if (($a.Counts.PassedCount + $a.Counts.FailedCount + $a.Counts.InvestigateCount) -le 0) { throw 'counts' }
+      if (($a.Counts.PassedCount + $a.Counts.FailedCount) -lt $script:V3CoreCases.Count) { throw 'counts' }
+      foreach ($id in $script:V3CoreCases.Keys) { if ($a.CoreCases[$id] -cnotin @('Passed','Failed')) { throw 'core' } }
       foreach ($name in 'ReportSha256','JsonSha256','JunitSha256') { if ($a[$name] -cnotmatch '^[0-9a-f]{64}\z') { throw 'hash' } }
       if ($ExpectMail) { throw 'publication' }
     }
@@ -314,7 +322,23 @@ function Get-Maester300ResultCounts {
     throw 'assessment.v3.noExecutedControls'
   }
 
-  $counts
+  $core = [ordered]@{}
+  foreach ($id in $script:V3CoreCases.Keys) {
+    $matches = @($Result.Tests | Where-Object { $equals.Equals($_.Id, $id) })
+    if ($matches.Count -ne 1) { throw 'assessment.v3.coreNotExecuted' }
+    $row = $matches[0]
+    $sourceProp = $row.PSObject.Properties['Source']
+    $fileProp = $row.PSObject.Properties['ScriptBlockFile']
+    if (-not $equals.Equals($row.Format, 'Native') -or
+        (-not $equals.Equals($row.Result, 'Passed') -and -not $equals.Equals($row.Result, 'Failed')) -or
+        -not $sourceProp -or $sourceProp.Value -isnot [string] -or -not $equals.Equals($sourceProp.Value, 'Maester') -or
+        -not $fileProp -or $fileProp.Value -isnot [string] -or -not $equals.Equals($fileProp.Value, $script:V3CoreCases[$id])) {
+      throw 'assessment.v3.coreNotExecuted'
+    }
+    $core[$id] = $row.Result
+  }
+
+  [ordered]@{ Counts = $counts; CoreCases = $core }
 }
 
 function Assert-Maester300Artifact {
@@ -341,7 +365,9 @@ function Get-Maester300AssessmentEvidence {
   if ($Output.Count -ne 1 -or $Output[0] -is [Management.Automation.ErrorRecord]) { throw 'assessment.v3.unexpectedOutput' }
   # Check typed execution errors before considering JUnit, which may record them as skips.
   $result = $Output[0]
-  $counts = Get-Maester300ResultCounts $result $RunId $ExpectedTenantIds
+  $counted = Get-Maester300ResultCounts $result $RunId $ExpectedTenantIds
+  $counts = $counted.Counts
+  $coreCases = $counted.CoreCases
   $jsonPath = Join-Path $OutputDirectory 'assessment.json'
   $reportPath = Join-Path $OutputDirectory 'assessment.html'
   $equals = [StringComparer]::Ordinal
@@ -404,7 +430,7 @@ function Get-Maester300AssessmentEvidence {
   # Return the snapshot separately so the evidence object can be serialized safely.
   if ($null -ne $VerifiedReportBytes) { $VerifiedReportBytes.Value = $htmlBytes }
   [ordered]@{
-    Outcome = 'Completed'; Counts = $counts; RunId = $RunId
+    Outcome = 'Completed'; Counts = $counts; CoreCases = $coreCases; RunId = $RunId
     ReportSha256 = $htmlHash.ToLowerInvariant(); JsonSha256 = $jsonHash; JunitSha256 = $junitHash
   }
 }

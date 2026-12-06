@@ -1,6 +1,7 @@
 Describe 'Maester ACR image target' {
   BeforeAll {
     Import-Module (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts/vendor/Azd.MaesterHooks/Maester-SetupHelpers.psm1') -Force
+    Import-Module (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts/Maester-RuntimeCompatibility.psm1') -Force
     $buildScript = Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts/Build-MaesterImage.ps1'
     $subscriptionId = '11111111-1111-1111-1111-111111111111'
     $resourceGroupName = 'rg-maester-test'
@@ -8,7 +9,7 @@ Describe 'Maester ACR image target' {
   }
 
   BeforeEach {
-    Mock Import-Module {} -ParameterFilter { $Name -like '*Maester-SetupHelpers.psm1' }
+    Mock Import-Module {} -ParameterFilter { $Name -like '*Maester-SetupHelpers.psm1' -or $Name -like '*Maester-RuntimeCompatibility.psm1' }
     Mock az -ModuleName Maester-SetupHelpers {
       $global:LASTEXITCODE = 0
       '{"id":"/subscriptions/11111111-1111-1111-1111-111111111111","subscriptionId":"11111111-1111-1111-1111-111111111111","tenantId":"22222222-2222-2222-2222-222222222222","displayName":"Selected","state":"Enabled"}'

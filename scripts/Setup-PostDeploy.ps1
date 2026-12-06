@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
   [Parameter(Mandatory = $false)]
   [string]$SubscriptionId,
@@ -172,6 +172,23 @@ $containerAppJob = Resolve-MaesterMainDeploymentTarget -EnvironmentValues $deplo
   }
 $containerAppJobName = [string]$containerAppJob.name
 $principalId = [string]$containerAppJob.identity.principalId
+
+# Block incompatible 2.3.0 configurations (inline mail, Mail.Send, custom tests,
+# approved drift) before Graph sign-in, consent planning, or job activation.
+Import-Module (Join-Path $PSScriptRoot 'Maester-RuntimeCompatibility.psm1') -Force
+$jobEnv = @()
+$jobCommand = @()
+if ($containerAppJob.PSObject.Properties['properties'] -and $containerAppJob.properties -and
+    $containerAppJob.properties.PSObject.Properties['template'] -and $containerAppJob.properties.template -and
+    $containerAppJob.properties.template.PSObject.Properties['containers'] -and @($containerAppJob.properties.template.containers).Count -gt 0) {
+  $primaryContainer = @($containerAppJob.properties.template.containers)[0]
+  if ($primaryContainer.PSObject.Properties['env'] -and $primaryContainer.env) { $jobEnv = @($primaryContainer.env) }
+  if ($primaryContainer.PSObject.Properties['command'] -and $primaryContainer.command) { $jobCommand += @($primaryContainer.command) }
+  if ($primaryContainer.PSObject.Properties['args'] -and $primaryContainer.args) { $jobCommand += @($primaryContainer.args) }
+}
+Assert-MaesterRuntimeCompatibility -ProjectRoot $projectRoot -Stage 'Setup' `
+  -EnvironmentValues $deploymentValues -IncludeMailSend ([bool]$IncludeMailSend) `
+  -JobEnv $jobEnv -JobCommand $jobCommand
 
 function Assert-CurrentSetupTargets {
   Assert-MaesterKeylessProvisioning -SubscriptionId $SubscriptionId -TenantId $TenantId `

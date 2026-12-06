@@ -26,6 +26,10 @@ try {
     if ($pin[0].sha256 -cne $expected300Sha) { throw 'Unexpected Maester 3.0.0 package digest in runtime-packages.lock.json.' }
   }
   elseif ($pin[0].version -ceq '2.3.0') {
+    if ($UseInstalledModules -and -not (Test-Path -LiteralPath '/usr/local/share/powershell/Modules/Maester/3.0.0' -PathType Container)) {
+      Write-Output 'Skipping Maester 3.0.0 installed-module qualification: image is locked to Maester 2.3.0.'
+      return
+    }
     $pin[0].version = '3.0.0'
     $pin[0].sha256 = $expected300Sha
   }

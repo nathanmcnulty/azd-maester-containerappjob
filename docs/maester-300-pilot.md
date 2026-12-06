@@ -71,16 +71,21 @@ identifies the bundle inputs and runner at this revision.
   [pack security](https://maester.dev/docs/packs/security).
 - **Auth and consent.** The exact 3.0 catalog default Graph permission list
   matches `Get-MtGraphScope`. Comparing this delegated list to the existing
-  2.3 Full application role profile surfaces `AccessReview.Read.All` and
-  `DeviceManagementApps.Read.All` on the 3.0 side and
+  2.3 Full application role profile (`scripts/vendor/Azd.MaesterHooks/Maester-GraphPermissions.json`)
+  surfaces `AccessReview.Read.All` and `DeviceManagementApps.Read.All` on the 3.0 side and
   `Policy.Read.DeviceConfiguration` and `Sites.Read.All` on the host side.
-  This is a review input. Map selected tests and packs to actual endpoints and
-  supported application roles before proposing grants or removals. Preserve the
-  tenant-owned setup client, selected administrator, Process-scoped sign-in,
+  This delegated-vs-application comparison is a review input only—it does **not** establish
+  that the two new roles should be granted or the two existing supplements removed:
+  - `Policy.Read.DeviceConfiguration` (retained in `Full`) is still required for app-only execution of stable controls `MT.1061`, `MT.1070`, `MT.1090`, and `MT.1091` (`GET beta/policies/deviceRegistrationPolicy`).
+  - `Sites.Read.All` (retained in `Full`) is still required for app-only execution of stable control `MT.1106` (`Test-MtEntitlementManagementValidResourceRoles`).
+  - `AccessReview.Read.All` (not granted by the 2.3.0 manifest) is referenced by CIS access-review controls (`Test-MtCisGuestAccessReviews`, `Test-MtCisPrivilegedRoleAccessReviews`); those controls surface as expected permission skips/failures under `Minimal`, `Full`, and `Extended` until separately reviewed and approved.
+  - `DeviceManagementApps.Read.All` (not granted by the 2.3.0 manifest) is referenced by `Test-MtAppleVolumePurchaseProgramToken`; it surfaces as an expected skip/unauthorized until separately reviewed and approved.
+  - Setup preserves existing `appRoleAssignments` (including optional `Mail.Send` and `ReportSettings.ReadWrite.All` even when flags are turned off). Live promotion and rollback must compare actual `appRoleAssignments` IDs before upgrade, after promotion, and immediately after rollback, reconciling only separately approved, deployment-owned changes.
+  Preserve the tenant-owned setup client, selected administrator, Process-scoped sign-in,
   managed-identity runtime and fresh, explicitly approved setup plan. Verify
   Graph context, app-role readback, fresh token effectiveness and optional
   Exchange/Teams/Azure access separately in authorized interactive acceptance.
-  Keep mail and write capabilities separately opted in. Disable upstream
+  Keep mail and write capabilities separately opted in (and blocked on 3.0.0 for inline mail). Disable upstream
   telemetry and interactive version checks in the hosted invocation.
 - **Evidence and reports.** The fixture covers schema 2.1 JSON and pass-through
   rows, HTML, Markdown and combined JUnit. The 2.3 gate rejects 3.0 by version

@@ -15,6 +15,11 @@ Import-Module (Join-Path $PSScriptRoot 'vendor\Azd.MaesterHooks\Maester-PreProvi
 if (-not $TenantId) { $TenantId = $env:AZURE_TENANT_ID }
 if ([string]::IsNullOrWhiteSpace($TenantId)) { throw 'TenantId is required. Pass -TenantId or set AZURE_TENANT_ID.' }
 
+# Compatibility guard precedes wizard, keyless inventory, and ARM provisioning so
+# incompatible 2.3.0 configurations (mail, custom tests, approved drift) never mutate.
+Import-Module (Join-Path $PSScriptRoot 'Maester-RuntimeCompatibility.psm1') -Force
+Assert-MaesterRuntimeCompatibility -ProjectRoot (Split-Path $PSScriptRoot -Parent) -Stage 'PreProvision'
+
 # Read-only migration inventory precedes the wizard and ownership writes. An old
 # incremental deployment cannot silently retain keyed mounts or inherited grants.
 if (-not $SubscriptionId) { $SubscriptionId = $env:AZURE_SUBSCRIPTION_ID }
