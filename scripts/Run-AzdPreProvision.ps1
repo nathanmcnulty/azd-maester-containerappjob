@@ -24,24 +24,42 @@ Assert-MaesterRuntimeCompatibility -ProjectRoot $projectRoot -Stage 'PreProvisio
 
 # Read-only migration inventory precedes the wizard and ownership writes. An old
 # incremental deployment cannot silently retain keyed mounts or inherited grants.
-if (-not $SubscriptionId) { $SubscriptionId = $env:AZURE_SUBSCRIPTION_ID }
-$targetGroup = if ($env:AZURE_RESOURCE_GROUP) { $env:AZURE_RESOURCE_GROUP } else { "rg-$env:AZURE_ENV_NAME" }
+. (Join-Path $PSScriptRoot 'Resolve-DeploymentTargets.ps1')
+$preProvisionContext = Resolve-MaesterPreProvisionContext `
+  -EnvironmentName $env:AZURE_ENV_NAME `
+  -SubscriptionId $SubscriptionId `
+  -TenantId $TenantId `
+  -Location $env:AZURE_LOCATION `
+  -ProcessResourceGroupName $env:AZURE_RESOURCE_GROUP
+$SubscriptionId = $preProvisionContext.SubscriptionId
+$TenantId = $preProvisionContext.TenantId
+$environmentName = $preProvisionContext.EnvironmentName
+$targetGroup = $preProvisionContext.ResourceGroupName
+
 Import-Module (Join-Path $PSScriptRoot 'Maester-KeylessMigration.psm1') -Force
 $migrationInventory = Assert-MaesterKeylessProvisioning -SubscriptionId $SubscriptionId -TenantId $TenantId `
-  -ResourceGroupName $targetGroup -EnvironmentName $env:AZURE_ENV_NAME -PassThru
+  -ResourceGroupName $targetGroup -EnvironmentName $environmentName -PassThru
 
-# Inspect existing azd environment values and any deployed Container App Job
-# command/args/env before the wizard or Bicep can replace a custom deployment.
-$existingJobEnv = @()
-$existingJobCommand = @()
+# Inspect existing azd environment values and the selected Container App Job's
+# containers before the wizard or Bicep can replace a custom deployment.
+$targetJob = $null
 if ($null -ne $migrationInventory) {
-  foreach ($existingJob in @($migrationInventory.Jobs)) {
-    if ($existingJob.Env) { $existingJobEnv += @($existingJob.Env) }
-    if ($existingJob.Command) { $existingJobCommand += @($existingJob.Command) }
-  }
-  Assert-MaesterRuntimeCompatibility -ProjectRoot $projectRoot -Stage 'PreProvision' `
+  $targetJob = Resolve-MaesterInventoryTargetJob `
     -EnvironmentValues $migrationInventory.EnvironmentValues `
-    -JobEnv $existingJobEnv -JobCommand $existingJobCommand
+    -Jobs @($migrationInventory.Jobs) `
+    -SubscriptionId $SubscriptionId `
+    -ResourceGroupName $targetGroup `
+    -EnvironmentName $environmentName `
+    -SolutionName 'container-app-job'
+  $preCompatParams = @{
+    ProjectRoot       = $projectRoot
+    Stage             = 'PreProvision'
+    EnvironmentValues = $migrationInventory.EnvironmentValues
+  }
+  if ($null -ne $targetJob) {
+    $preCompatParams['TargetJob'] = $targetJob
+  }
+  Assert-MaesterRuntimeCompatibility @preCompatParams
 }
 
 Invoke-MaesterPreProvision `
@@ -51,20 +69,30 @@ Invoke-MaesterPreProvision `
   -Location $env:AZURE_LOCATION
 
 # Re-check final wizard selections (for example MAIL_RECIPIENT or INCLUDE_MAIL_SEND
-# chosen interactively) before ownership writes, ARM provisioning, or consent.
-. (Join-Path $PSScriptRoot 'Resolve-DeploymentTargets.ps1')
-$finalValues = Get-MaesterDeploymentValues -EnvironmentName $env:AZURE_ENV_NAME `
-  -SubscriptionId $SubscriptionId -ResourceGroupName $targetGroup
-Assert-MaesterRuntimeCompatibility -ProjectRoot $projectRoot -Stage 'PreProvision' `
-  -EnvironmentValues $finalValues -JobEnv $existingJobEnv -JobCommand $existingJobCommand
+# chosen interactively) and require a non-empty persisted group matching the
+# inventoried group before ownership writes, ARM provisioning, or consent.
+$finalValues = Assert-MaesterPostWizardContext `
+  -EnvironmentName $environmentName `
+  -SubscriptionId $SubscriptionId `
+  -TenantId $TenantId `
+  -ExpectedResourceGroupName $targetGroup
+$postCompatParams = @{
+  ProjectRoot       = $projectRoot
+  Stage             = 'PreProvision'
+  EnvironmentValues = $finalValues
+}
+if ($null -ne $targetJob) {
+  $postCompatParams['TargetJob'] = $targetJob
+}
+Assert-MaesterRuntimeCompatibility @postCompatParams
 
 # Capture infrastructure separately from optional Graph/setup. Only this hook's
 # exact HTTP 201 response can establish fresh dedicated resource-group ownership.
 Import-Module (Join-Path $PSScriptRoot 'vendor/Azd.MaesterHooks/Maester-InfrastructureOwnership.psm1') -Force
 $ownership = Initialize-MaesterInfrastructureOwnership -ProjectRoot $projectRoot `
-  -EnvironmentName $env:AZURE_ENV_NAME -SolutionName 'container-app-job' `
+  -EnvironmentName $environmentName -SolutionName 'container-app-job' `
   -TenantId $TenantId -SubscriptionId $SubscriptionId
 Import-Module (Join-Path $PSScriptRoot 'Maester-ResourceGroupMetadata.psm1') -Force
 Set-MaesterResourceGroupMetadata -ProjectRoot $projectRoot `
-  -EnvironmentName $env:AZURE_ENV_NAME -TenantId $TenantId -SubscriptionId $SubscriptionId `
+  -EnvironmentName $environmentName -TenantId $TenantId -SubscriptionId $SubscriptionId `
   -ResourceGroupId $ownership.ResourceGroupId -FreshOwned ([bool]$ownership.Owned) | Out-Null

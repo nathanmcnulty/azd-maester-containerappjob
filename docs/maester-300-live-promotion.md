@@ -35,9 +35,9 @@ Vendored `maester-azd-hooks` `3.1.1` (`def75ea1d03636ebae234c5e0b9c0fda25f0f9bf`
 
 ## Live Lab Validation Plan (`sub-patriot-lab`)
 
-> **Execution status:** Deferred to the coordinator after independent Astra exact-head review, green CI, and an exclusive lab check. No Azure or tenant writes were performed in this builder turn.
+> **Execution status:** Deferred until after green CI on the repaired candidate SHA, independent final Astra exact-head review of that same SHA, and an exclusive lab check. Release order: **green CI on the repaired SHA -> independent final Astra review of that same SHA -> exclusive live lab through rollback and cleanup -> merge**. No Azure or tenant writes were performed in this builder turn.
 
-All commands below must pass the explicit target parameters (`-SubscriptionId`, `-TenantId`, `-ResourceGroupName`, `-ContainerAppJobName`) and run against the **checkout matching the artifact under test** so `Invoke-JobValidation.ps1` binds `RunnerSha256`, `GateSha256`, and `PackageLockSha256` to that exact revision.
+All validation commands below must pass the explicit target parameters (`-SubscriptionId`, `-TenantId`, `-ResourceGroupName`, `-ContainerAppJobName`) and run against the **checkout matching the artifact under test** so `Invoke-JobValidation.ps1` binds `RunnerSha256`, `GateSha256`, and `PackageLockSha256` to that exact revision. (`-ContainerAppJobName` belongs to `Invoke-JobValidation.ps1`; `Setup-PostDeploy.ps1` resolves the Container App Job from verified deployment outputs.)
 
 1. **Exclusive Lab Check & Isolated Target Setup**
    - Confirm active subscription/tenant (`az account show`) matches `sub-patriot-lab` (`43babb60-9e73-4dc8-b769-4401c01aad73`) / tenant `847b5907-ca15-40f4-b171-eb18619dbfab` and no conflicting live Maester lab run is active.
@@ -45,9 +45,9 @@ All commands below must pass the explicit target parameters (`-SubscriptionId`, 
    - **Trigger safety**: Keep `JOB_TRIGGER_TYPE=Manual` throughout provisioning, upgrade, and rollback. Bicep applies `Schedule` while image or bundle pins are still placeholders if `JOB_TRIGGER_TYPE=Schedule` is set. Before switching any existing job, quiesce running executions and verify `properties.configuration.triggerType == 'Manual'` with no `scheduleTriggerConfig`. Restore and verify any intended `Schedule` trigger only after validation succeeds.
 2. **Stage A — Working 2.3.0 Baseline (Same Isolated Job & Identity)**
    - From the base `2.3.0` checkout (`947aa005134e38eb20b6f9ea3d95da59f9462e6b`), deploy via normal `azd up` (plan-then-approve exact `planHash`).
-   - Record: base commit SHA, checkout `RunnerSha256`/`GateSha256`/`PackageLockSha256`, job principal ID, effective job command/env/trigger, full `appRoleAssignments` inventory (IDs + `appRoleId`s), operator vs job storage RBAC inventory, and:
-     - **ACR**: exact digest applied by normal `Setup-PostDeploy.ps1` (`<acr>.azurecr.io/maester@sha256:...`) and installed OS package inventory (`dpkg-query -W`) retained for rollback.
-     - **Non-ACR**: exact private bundle blob name (`bundles/<sha256>.zip`), SHA-256, size, and independent readback comparison against a ZIP built from the unmodified `2.3.0` checkout lock.
+   - Record: base commit SHA, checkout `RunnerSha256`/`GateSha256`/`PackageLockSha256`, **actual `PERMISSION_PROFILE` (`Minimal`, `Full`, or `Extended`)**, verified `MAESTER_SETUP_CLIENT_ID` and `MAESTER_SETUP_ACCOUNT`, `INCLUDE_ACR`, resource group and exact job ARM ID, **Stage A job principal ID (`containerAppJobPrincipalId`)**, tags, system-assigned identity type, effective job command/env/trigger, full `appRoleAssignments` inventory (IDs + `appRoleId`s), operator vs job storage RBAC inventory, and:
+     - **ACR**: verified `acrName` and `acrLoginServer` outputs, exact digest applied by normal `Setup-PostDeploy.ps1` (`<acrLoginServer>/maester@sha256:...`), and installed OS package inventory (`dpkg-query -W`) retained for rollback.
+     - **Non-ACR**: verified `STORAGE_ACCOUNT_NAME`, baseline bootstrap (`MAESTER_RUNTIME_BOOTSTRAP` / `MAESTER_RUNTIME_STORAGE_ACCOUNT`), exact private bundle blob name (`bundles/<sha256>.zip`), SHA-256, size, and independent readback comparison against a ZIP built from the unmodified `2.3.0` checkout lock.
    - Validate the `2.3.0` baseline using the **matching `2.3.0` checkout's** validator:
      ```powershell
      ./scripts/Invoke-JobValidation.ps1 `
@@ -58,12 +58,65 @@ All commands below must pass the explicit target parameters (`-SubscriptionId`, 
        -RequireNoMail -PassThru
      ```
    - Confirm fresh `MaesterContainerAssessment` receipt (`Runtime.Modules.Maester: 2.3.0`) and matching private report bytes.
-3. **Stage B — Candidate 3.0.0 Promotion (Same Isolated Job & Identity)**
-   - Quiesce active executions and verify `triggerType == 'Manual'`.
-   - Switch to the candidate `3.0.0` checkout at the exact reviewed PR #70 SHA and run normal postprovision (`Setup-PostDeploy.ps1` plan-then-approve).
-   - **ACR**: Exercise the **exact image digest produced and applied by normal `Setup-PostDeploy.ps1`** — do **not** re-run `Build-MaesterImage.ps1` afterward (which would overwrite the postprovision digest). Record the exact digest and OS package inventory.
-   - **Non-ACR**: Verify `Publish-MaesterRuntimeFiles` uploads `bundles/<sha256>.zip` with `If-None-Match: *`, confirm `allowSharedKeyAccess=false`, reproduce the ZIP from the **unmodified candidate checkout lock**, and compare with private Blob readback.
-   - Record the post-promotion `appRoleAssignments` inventory and compare against the `2.3.0` baseline.
+3. **Stage B — Candidate 3.0.0 Promotion (Reproducible from a Clean Shell, Same Isolated Job & Identity)**
+   - For each delivery mode, use the matching isolated `azd` environment and its preserved ownership journal (`.azure/<env>/maester-setup-ownership.json` and `.azure/<env>/.env`) in the reviewed candidate `3.0.0` checkout at the exact reviewed PR #70 SHA.
+   - **Pre-plan AND pre-apply verification gate (run before both plan-only and `-Apply`)**:
+     - Verify default (`azd env get-values --output json`) and named (`azd env get-values -e <env-name> --output json`) `azd` environments agree on `AZURE_ENV_NAME`, `AZURE_SUBSCRIPTION_ID` (`43babb60-9e73-4dc8-b769-4401c01aad73`), `AZURE_TENANT_ID` (`847b5907-ca15-40f4-b171-eb18619dbfab`), `AZURE_RESOURCE_GROUP`, `containerAppJobName`, and `containerAppJobPrincipalId`.
+     - Read the live job (`GET /subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.App/jobs/<job>?api-version=2024-03-01`) and active executions (`GET .../executions?api-version=2024-03-01`), and verify:
+       1. Exact group and job ARM ID match.
+       2. Deployment-output `containerAppJobPrincipalId` matches **both** the live ARM job's `identity.principalId` **and the recorded Stage A principal ID** (matching today's outputs against today's ARM object alone would accept an identity replaced since baseline).
+       3. Expected tags (`workload=maester`, `solution=container-app-job`, `environment=<env-name>`, `managedBy=azd`) and `SystemAssigned` identity type.
+       4. Quiescent `Manual` job (`properties.configuration.triggerType == 'Manual'`, no `scheduleTriggerConfig`, zero running executions).
+       5. Existing delivery configuration matches the Stage A record: for **ACR**, verify `acrName` output and `acrLoginServer` and confirm the existing container image/command match Stage A; for **non-ACR**, verify the baseline bootstrap (`MAESTER_RUNTIME_BOOTSTRAP`, `MAESTER_RUNTIME_STORAGE_ACCOUNT`) and storage target (`STORAGE_ACCOUNT_NAME`, `allowSharedKeyAccess == false`).
+   - **Direct `Setup-PostDeploy.ps1` invocation from a clean shell (plan-only first, then exact `-ApprovedPlanHash` apply)**:
+     - Direct script invocation does **not** acquire `azd` hook environment variables merely by switching checkouts or selecting an environment. Explicitly populate the verified per-mode process environment variables, and pass `Setup-PostDeploy.ps1`'s real parameters `-EnvironmentName`, `-SubscriptionId`, `-TenantId`, `-ResourceGroupName`, and explicit `-PermissionProfile` (preserving the recorded Stage A profile even when it differs from `Setup-PostDeploy.ps1`'s `Full` default):
+       ```powershell
+       $sub = '43babb60-9e73-4dc8-b769-4401c01aad73'
+       $tenant = '847b5907-ca15-40f4-b171-eb18619dbfab'
+       $envName = '<stage-a-env-name>'
+       $rg = '<stage-a-rg-name>'
+       $stageAPermissionProfile = '<stage-a-permission-profile>' # e.g. 'Minimal' or 'Full'
+       $modeIncludeAcr = '<true-or-false>'                       # 'true' for ACR, 'false' for non-ACR
+
+       # Explicit verified setup process environment (clean shell does not inherit azd hook env vars)
+       $env:AZURE_ENV_NAME = $envName
+       $env:INCLUDE_ACR = $modeIncludeAcr
+       if ($modeIncludeAcr -eq 'true') {
+         $env:ACR_NAME = '<verified-stage-a-acrName-output>'
+       } else {
+         Remove-Item Env:ACR_NAME -ErrorAction SilentlyContinue
+       }
+       $env:MAESTER_SETUP_CLIENT_ID = '<verified-stage-a-setup-client-id>'
+       $env:MAESTER_SETUP_ACCOUNT = '<verified-stage-a-setup-account>'
+       $env:INCLUDE_EXCHANGE = 'false'
+       $env:INCLUDE_TEAMS = 'false'
+       $env:INCLUDE_AZURE = 'false'
+       $env:INCLUDE_MAIL_SEND = 'false'
+       $env:INCLUDE_REPORT_SETTINGS_WRITE = 'false'
+       $env:MAIL_RECIPIENT = ''
+
+       # 1. Plan-only first (no writes): review target principal, profile, and planned grants
+       $plan = ./scripts/Setup-PostDeploy.ps1 `
+         -EnvironmentName $envName `
+         -SubscriptionId $sub `
+         -TenantId $tenant `
+         -ResourceGroupName $rg `
+         -PermissionProfile $stageAPermissionProfile
+
+       # 2. After reviewing $plan and repeating the pre-apply verification gate above, apply exact planHash:
+       ./scripts/Setup-PostDeploy.ps1 `
+         -EnvironmentName $envName `
+         -SubscriptionId $sub `
+         -TenantId $tenant `
+         -ResourceGroupName $rg `
+         -PermissionProfile $stageAPermissionProfile `
+         -Apply -ApprovedPlanHash $plan.planHash
+       ```
+   - **Post-apply readback**:
+     - Read back the live job and confirm unchanged exact job ARM ID, unchanged **Stage A principal ID**, and `triggerType == 'Manual'` with no `scheduleTriggerConfig`, plus:
+       - **ACR**: Read back the exact `@sha256:` image digest and command (`/bin/sh`, `/opt/maester/Start-MaesterContainerJob.sh`, `acr`) applied by normal `Setup-PostDeploy.ps1` — do **not** re-run `Build-MaesterImage.ps1` afterward (which would overwrite the postprovision digest). Record the exact digest and OS package inventory.
+       - **Non-ACR**: Read back all four `MAESTER_RUNTIME_*` bundle pins (`MAESTER_RUNTIME_STORAGE_ACCOUNT`, `MAESTER_RUNTIME_BLOB_NAME`, `MAESTER_RUNTIME_SHA256`, `MAESTER_RUNTIME_SIZE`), confirm `Publish-MaesterRuntimeFiles` uploaded `bundles/<sha256>.zip` with `If-None-Match: *` and `allowSharedKeyAccess == false`, reproduce the ZIP from the **unmodified candidate checkout lock**, and compare with independently read back private Blob bytes.
+   - Record the post-promotion `appRoleAssignments` inventory and compare against the `2.3.0` Stage A baseline.
 4. **Stage C — Two Normal Candidate 3.0.0 Executions per Mode**
    - From the candidate `3.0.0` checkout, run execution #1:
      ```powershell

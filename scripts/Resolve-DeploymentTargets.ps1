@@ -26,6 +26,137 @@ function Get-MaesterDeploymentValues {
   return $values
 }
 
+function Resolve-MaesterPreProvisionContext {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory = $false)][string]$EnvironmentName,
+    [Parameter(Mandatory = $false)][string]$SubscriptionId,
+    [Parameter(Mandatory = $false)][string]$TenantId,
+    [Parameter(Mandatory = $false)][string]$Location,
+    [Parameter(Mandatory = $false)][string]$ProcessResourceGroupName
+  )
+
+  if ([string]::IsNullOrWhiteSpace($EnvironmentName)) {
+    $EnvironmentName = [string]$env:AZURE_ENV_NAME
+  }
+  if ([string]::IsNullOrWhiteSpace($EnvironmentName)) {
+    throw 'AZURE_ENV_NAME is required before preprovision.'
+  }
+
+  if ([string]::IsNullOrWhiteSpace($SubscriptionId)) {
+    $SubscriptionId = [string]$env:AZURE_SUBSCRIPTION_ID
+  }
+  if ([string]::IsNullOrWhiteSpace($SubscriptionId)) {
+    throw 'AZURE_SUBSCRIPTION_ID is required before preprovision.'
+  }
+  if (-not [string]::IsNullOrWhiteSpace($env:AZURE_SUBSCRIPTION_ID) -and $env:AZURE_SUBSCRIPTION_ID -ine $SubscriptionId) {
+    throw 'The process Azure subscription differs from the requested subscription.'
+  }
+
+  if ([string]::IsNullOrWhiteSpace($TenantId)) {
+    $TenantId = [string]$env:AZURE_TENANT_ID
+  }
+  if ([string]::IsNullOrWhiteSpace($TenantId)) {
+    throw 'TenantId is required. Pass -TenantId or set AZURE_TENANT_ID.'
+  }
+  if (-not [string]::IsNullOrWhiteSpace($env:AZURE_TENANT_ID) -and $env:AZURE_TENANT_ID -ine $TenantId) {
+    throw 'The process Azure tenant differs from the requested tenant.'
+  }
+
+  $defaultValues = Assert-MaesterAzdEnvironmentContext -EnvironmentName $EnvironmentName
+  $defaultSub = if ($defaultValues.Contains('AZURE_SUBSCRIPTION_ID')) { [string]$defaultValues['AZURE_SUBSCRIPTION_ID'] } else { '' }
+  $defaultTenant = if ($defaultValues.Contains('AZURE_TENANT_ID')) { [string]$defaultValues['AZURE_TENANT_ID'] } else { '' }
+  if ($defaultSub -ine $SubscriptionId -or $defaultTenant -ine $TenantId) {
+    throw 'The default azd environment differs from the requested subscription or tenant.'
+  }
+
+  $namedValues = & azd env get-values -e $EnvironmentName --output json | ConvertFrom-Json -AsHashtable
+  $namedEnv = if ($namedValues -is [Collections.IDictionary] -and $namedValues.Contains('AZURE_ENV_NAME')) { [string]$namedValues['AZURE_ENV_NAME'] } else { '' }
+  $namedSub = if ($namedValues -is [Collections.IDictionary] -and $namedValues.Contains('AZURE_SUBSCRIPTION_ID')) { [string]$namedValues['AZURE_SUBSCRIPTION_ID'] } else { '' }
+  $namedTenant = if ($namedValues -is [Collections.IDictionary] -and $namedValues.Contains('AZURE_TENANT_ID')) { [string]$namedValues['AZURE_TENANT_ID'] } else { '' }
+  if ($LASTEXITCODE -ne 0 -or -not ($namedValues -is [Collections.IDictionary]) -or
+      $namedEnv -ine $EnvironmentName -or $namedSub -ine $SubscriptionId -or $namedTenant -ine $TenantId) {
+    throw 'The requested azd environment and selected Azure subscription/tenant could not be verified.'
+  }
+
+  $defaultGroup = if ($defaultValues.Contains('AZURE_RESOURCE_GROUP')) { [string]$defaultValues['AZURE_RESOURCE_GROUP'] } else { '' }
+  $namedGroup = if ($namedValues.Contains('AZURE_RESOURCE_GROUP')) { [string]$namedValues['AZURE_RESOURCE_GROUP'] } else { '' }
+  if ((-not [string]::IsNullOrWhiteSpace($defaultGroup) -or -not [string]::IsNullOrWhiteSpace($namedGroup)) -and
+      $defaultGroup -ine $namedGroup) {
+    throw 'The default and named azd environments disagree on AZURE_RESOURCE_GROUP.'
+  }
+
+  # Match Maester-UpWizard.psm1 exactly: use persisted AZURE_RESOURCE_GROUP when present;
+  # otherwise compute rg-<env>-<normalized-location> with eastus2 fallback.
+  if (-not [string]::IsNullOrWhiteSpace($namedGroup)) {
+    $selectedGroup = $namedGroup
+  }
+  else {
+    $effectiveLocation = if (-not [string]::IsNullOrWhiteSpace($Location)) {
+      $Location
+    }
+    elseif (-not [string]::IsNullOrWhiteSpace($env:AZURE_LOCATION)) {
+      $env:AZURE_LOCATION
+    }
+    else {
+      'eastus2'
+    }
+    $normalizedLocation = ($effectiveLocation -replace '\s+', '').ToLower()
+    $selectedGroup = "rg-$($EnvironmentName.ToLower())-$normalizedLocation"
+  }
+
+  $processGroup = if ($PSBoundParameters.ContainsKey('ProcessResourceGroupName')) {
+    $ProcessResourceGroupName
+  }
+  else {
+    [string]$env:AZURE_RESOURCE_GROUP
+  }
+  if (-not [string]::IsNullOrWhiteSpace($processGroup) -and $processGroup -ine $selectedGroup) {
+    throw "The process AZURE_RESOURCE_GROUP ('$processGroup') conflicts with the resource group selected for azd environment '$EnvironmentName' ('$selectedGroup')."
+  }
+  if ($selectedGroup -notmatch '^[A-Za-z0-9_().-]{1,90}(?<!\.)$') {
+    throw "Resolved AZURE_RESOURCE_GROUP '$selectedGroup' is not a valid Azure resource group name."
+  }
+
+  return [pscustomobject]@{
+    EnvironmentName   = $EnvironmentName
+    SubscriptionId    = $SubscriptionId
+    TenantId          = $TenantId
+    ResourceGroupName = $selectedGroup
+    EnvironmentValues = $namedValues
+  }
+}
+
+function Assert-MaesterPostWizardContext {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][string]$EnvironmentName,
+    [Parameter(Mandatory)][string]$SubscriptionId,
+    [Parameter(Mandatory)][string]$TenantId,
+    [Parameter(Mandatory)][string]$ExpectedResourceGroupName
+  )
+
+  $defaultValues = Assert-MaesterAzdEnvironmentContext -EnvironmentName $EnvironmentName
+  $defaultSub = if ($defaultValues.Contains('AZURE_SUBSCRIPTION_ID')) { [string]$defaultValues['AZURE_SUBSCRIPTION_ID'] } else { '' }
+  $defaultTenant = if ($defaultValues.Contains('AZURE_TENANT_ID')) { [string]$defaultValues['AZURE_TENANT_ID'] } else { '' }
+  $defaultGroup = if ($defaultValues.Contains('AZURE_RESOURCE_GROUP')) { [string]$defaultValues['AZURE_RESOURCE_GROUP'] } else { '' }
+  if ($defaultSub -ine $SubscriptionId -or $defaultTenant -ine $TenantId) {
+    throw 'Post-wizard default azd environment differs from the verified subscription or tenant.'
+  }
+
+  $finalValues = Get-MaesterDeploymentValues -EnvironmentName $EnvironmentName -SubscriptionId $SubscriptionId -ResourceGroupName $ExpectedResourceGroupName
+  $finalTenant = if ($finalValues.Contains('AZURE_TENANT_ID')) { [string]$finalValues['AZURE_TENANT_ID'] } else { '' }
+  $finalGroup = if ($finalValues.Contains('AZURE_RESOURCE_GROUP')) { [string]$finalValues['AZURE_RESOURCE_GROUP'] } else { '' }
+  if ($finalTenant -ine $TenantId) {
+    throw 'Post-wizard azd environment differs from the verified tenant.'
+  }
+  if ([string]::IsNullOrWhiteSpace($finalGroup) -or $finalGroup -ine $ExpectedResourceGroupName -or
+      [string]::IsNullOrWhiteSpace($defaultGroup) -or $defaultGroup -ine $ExpectedResourceGroupName) {
+    throw "Post-wizard persisted AZURE_RESOURCE_GROUP must be non-empty and match the inventoried resource group '$ExpectedResourceGroupName'."
+  }
+  return $finalValues
+}
+
 function Set-MaesterAzdEnvValue {
   [CmdletBinding()]
   param([Parameter(Mandatory)][string]$EnvironmentName, [Parameter(Mandatory)][string]$Name, [AllowEmptyString()][string]$Value)

@@ -305,6 +305,7 @@ Describe 'Setup entrypoint forwards the validated tenant through real Exchange t
         id = $id; name = ($id -split '/')[-1]; type = $type
         tags = @{ workload = 'maester'; solution = 'container-app-job'; environment = 'selected'; managedBy = 'azd' }
         identity = @{ type = 'SystemAssigned'; principalId = '33333333-3333-4333-8333-333333333333' }
+        properties = @{ template = @{ containers = @(@{ name = 'maester'; env = @(); command = @(); args = @() }) } }
       }
     }
   }

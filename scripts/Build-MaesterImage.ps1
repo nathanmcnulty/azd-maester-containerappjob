@@ -125,12 +125,7 @@ if (-not $jobPayload -or -not $jobPayload.properties.template.containers) {
 }
 
 Import-Module (Join-Path $PSScriptRoot 'Maester-RuntimeCompatibility.psm1') -Force
-$primaryContainer = @($jobPayload.properties.template.containers)[0]
-$jobEnv = if ($primaryContainer.PSObject.Properties['env'] -and $primaryContainer.env) { @($primaryContainer.env) } else { @() }
-$jobCommand = @()
-if ($primaryContainer.PSObject.Properties['command'] -and $primaryContainer.command) { $jobCommand += @($primaryContainer.command) }
-if ($primaryContainer.PSObject.Properties['args'] -and $primaryContainer.args) { $jobCommand += @($primaryContainer.args) }
-Assert-MaesterRuntimeCompatibility -ProjectRoot $projectRoot -Stage 'Build' -JobEnv $jobEnv -JobCommand $jobCommand
+Assert-MaesterRuntimeCompatibility -ProjectRoot $projectRoot -Stage 'Build' -TargetJob $jobPayload
 
 Write-Host "Building and pushing Maester image to ACR '$acrName'..."
 Write-Host "Image: $imageFqdn"
