@@ -6,7 +6,10 @@ mode=${1:?Expected acr or nonacr mode}
 shift
 case "$mode" in acr|nonacr) ;; *) echo 'Expected acr or nonacr mode.' >&2; exit 2 ;; esac
 case "$#:${1:-}" in
-  0:|1:-ValidateRuntimeOnly) ;;
+  0:|1:-ValidateRuntimeOnly|1:-EnableMaester300Evidence) ;;
+  2:-ValidateRuntimeOnly)
+    [ "$2" = '-EnableMaester300Evidence' ] || exit 2
+    ;;
   2:-EnableCustomTests)
     [ "$mode" = acr ] && [ "${#2}" -eq 64 ] || exit 2
     case "$2" in *[!0-9a-f]*) exit 2 ;; esac
