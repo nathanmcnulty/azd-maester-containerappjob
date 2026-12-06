@@ -65,6 +65,7 @@ foreach ($name in $requiredModules) {
   if ($package.Count -ne 1) { throw 'validation.packageLockInvalid' }
   $expectedModules[$name] = [string]$package[0].version
 }
+if ($expectedModules['Maester'] -ceq '3.0.0' -and $expectMail) { throw 'validation.mailMustBeDisabled' }
 $storageToken = az account get-access-token --subscription $SubscriptionId --resource https://storage.azure.com/ --query accessToken -o tsv
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($storageToken)) { throw 'validation.storageTokenUnavailable' }
 $storageHeaders = @{ Authorization = "Bearer $storageToken"; 'x-ms-version' = '2021-12-02' }

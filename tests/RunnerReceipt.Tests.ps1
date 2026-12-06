@@ -7,7 +7,12 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     $staged = Join-Path $TestDrive 'mounted'
     New-Item -ItemType Directory $staged | Out-Null
     foreach ($name in 'Invoke-MaesterContainerJob.ps1','Maester.AssessmentEvidence.psm1') { Copy-Item (Join-Path $repo "scripts/$name") $staged }
-    Copy-Item (Join-Path $repo 'runtime-packages.lock.json') $staged
+    # Stage the verified 2.3.0 rollback lock to exercise the rollback receipt path offline.
+    $rollbackLock = Get-Content (Join-Path $repo 'runtime-packages.lock.json') -Raw | ConvertFrom-Json
+    $maesterPin = @($rollbackLock.packages | Where-Object name -CEQ 'Maester')[0]
+    $maesterPin.version = '2.3.0'
+    $maesterPin.sha256 = '95F720822D04271F5E15F4665BC017111DC72E17B97E5D0525CB4EC2FF5BD0B0'
+    $rollbackLock | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $staged 'runtime-packages.lock.json')
     $moduleRoot = Join-Path $TestDrive 'Maester'
     New-Item -ItemType Directory (Join-Path $moduleRoot 'tests/Maester/Entra') -Force | Out-Null
     Set-Content (Join-Path $moduleRoot 'tests/fixture.Tests.ps1') '# offline fixture, never executed'

@@ -172,13 +172,21 @@ function Assert-MaesterValidationReceipt {
     }
     finally { $doc.Dispose() }
     $r = ConvertFrom-Json -InputObject $Json -AsHashtable -DateKind String -ErrorAction Stop
+    $expectedMaester = [string]$ExpectedModules['Maester']
+    $isV3 = $expectedMaester -ceq '3.0.0'
+    if (-not $isV3 -and $expectedMaester -cne '2.3.0') { throw 'modules' }
     Assert-EvidenceObject $r @('SchemaVersion','Kind','ExecutionName','StartedAt','CompletedAt','Source','Runtime','Assessment','Publication')
     Assert-EvidenceObject $r.Source @('RunnerSha256','GateSha256','PackageLockSha256')
     Assert-EvidenceObject $r.Runtime @('PowerShell','DotNet','Edition','OS','Architecture','Modules')
     Assert-EvidenceObject $r.Runtime.Modules @($ExpectedModules.Keys)
-    Assert-EvidenceObject $r.Assessment @('Outcome','Counts','CoreCases','JunitErrors','JunitTests','ReportSha256','JunitSha256')
+    if ($isV3) {
+      Assert-EvidenceObject $r.Assessment @('Outcome','Counts','RunId','ReportSha256','JsonSha256','JunitSha256')
+    }
+    else {
+      Assert-EvidenceObject $r.Assessment @('Outcome','Counts','CoreCases','JunitErrors','JunitTests','ReportSha256','JunitSha256')
+      Assert-EvidenceObject $r.Assessment.CoreCases @($script:CoreCases.Keys)
+    }
     Assert-EvidenceObject $r.Assessment.Counts @('TotalCount','PassedCount','FailedCount','ErrorCount','InvestigateCount','SkippedCount','NotRunCount')
-    Assert-EvidenceObject $r.Assessment.CoreCases @($script:CoreCases.Keys)
     Assert-EvidenceObject $r.Publication @('Archive','Latest','WebApp','Mail')
     # PowerShell comparison operators filter arrays; an array of matching
     # strings can otherwise pass -cne/-cnotmatch checks. Require scalar leaves.
@@ -186,10 +194,16 @@ function Assert-MaesterValidationReceipt {
     Assert-EvidenceStrings $r.Source @($r.Source.Keys)
     Assert-EvidenceStrings $r.Runtime @('PowerShell','DotNet','Edition','OS','Architecture')
     Assert-EvidenceStrings $r.Runtime.Modules @($ExpectedModules.Keys)
-    Assert-EvidenceStrings $r.Assessment @('Outcome','ReportSha256','JunitSha256')
-    Assert-EvidenceStrings $r.Assessment.CoreCases @($script:CoreCases.Keys)
+    if ($isV3) {
+      Assert-EvidenceStrings $r.Assessment @('Outcome','RunId','ReportSha256','JsonSha256','JunitSha256')
+    }
+    else {
+      Assert-EvidenceStrings $r.Assessment @('Outcome','ReportSha256','JunitSha256')
+      Assert-EvidenceStrings $r.Assessment.CoreCases @($script:CoreCases.Keys)
+    }
     Assert-EvidenceStrings $r.Publication @($r.Publication.Keys)
-    if ((Get-EvidenceCount $r.SchemaVersion) -ne 1 -or $r.Kind -cne 'MaesterContainerAssessment' -or $r.ExecutionName -cne $ExecutionName) { throw 'identity' }
+    $expectedKind = if ($isV3) { 'MaesterContainer300Assessment' } else { 'MaesterContainerAssessment' }
+    if ((Get-EvidenceCount $r.SchemaVersion) -ne 1 -or $r.Kind -cne $expectedKind -or $r.ExecutionName -cne $ExecutionName) { throw 'identity' }
     $started = [datetimeoffset]::ParseExact($r.StartedAt, 'o', [Globalization.CultureInfo]::InvariantCulture)
     $completed = [datetimeoffset]::ParseExact($r.CompletedAt, 'o', [Globalization.CultureInfo]::InvariantCulture)
     if ($started -lt $NotBefore.AddMinutes(-2) -or $completed -lt $started -or $completed -gt $Now.AddMinutes(2)) { throw 'time' }
@@ -200,13 +214,23 @@ function Assert-MaesterValidationReceipt {
         $r.Runtime.PowerShell -cne '7.6.6' -or ([version]$r.Runtime.DotNet).Major -ne 10) { throw 'runtime' }
     foreach ($name in $ExpectedModules.Keys) { if ($r.Runtime.Modules[$name] -cne $ExpectedModules[$name]) { throw 'modules' } }
     $a = $r.Assessment
-    if ($a.Outcome -cne 'Completed' -or (Get-EvidenceCount $a.Counts.ErrorCount) -ne 0 -or (Get-EvidenceCount $a.JunitErrors) -ne 0) { throw 'assessment' }
+    if ($a.Outcome -cne 'Completed' -or (Get-EvidenceCount $a.Counts.ErrorCount) -ne 0) { throw 'assessment' }
     $sum = 0L
     foreach ($state in 'Passed','Failed','Error','Investigate','Skipped','NotRun') { $sum += Get-EvidenceCount $a.Counts[$state + 'Count'] }
-    if ($sum -ne (Get-EvidenceCount $a.Counts.TotalCount) -or $sum -eq 0 -or $sum -ne (Get-EvidenceCount $a.JunitTests) -or
-        ($a.Counts.PassedCount + $a.Counts.FailedCount) -lt $script:CoreCases.Count) { throw 'counts' }
-    foreach ($id in $script:CoreCases.Keys) { if ($a.CoreCases[$id] -cnotin @('Passed','Failed')) { throw 'core' } }
-    foreach ($name in 'ReportSha256','JunitSha256') { if ($a[$name] -cnotmatch '^[0-9a-f]{64}\z') { throw 'hash' } }
+    if ($sum -ne (Get-EvidenceCount $a.Counts.TotalCount) -or $sum -eq 0) { throw 'counts' }
+    if ($isV3) {
+      $runGuid = [guid]::Empty
+      if ($a.RunId.Length -ne 36 -or -not [guid]::TryParseExact($a.RunId, 'D', [ref]$runGuid) -or $runGuid -eq [guid]::Empty) { throw 'runid' }
+      if (($a.Counts.PassedCount + $a.Counts.FailedCount + $a.Counts.InvestigateCount) -le 0) { throw 'counts' }
+      foreach ($name in 'ReportSha256','JsonSha256','JunitSha256') { if ($a[$name] -cnotmatch '^[0-9a-f]{64}\z') { throw 'hash' } }
+      if ($ExpectMail) { throw 'publication' }
+    }
+    else {
+      if ((Get-EvidenceCount $a.JunitErrors) -ne 0) { throw 'assessment' }
+      if ($sum -ne (Get-EvidenceCount $a.JunitTests) -or ($a.Counts.PassedCount + $a.Counts.FailedCount) -lt $script:CoreCases.Count) { throw 'counts' }
+      foreach ($id in $script:CoreCases.Keys) { if ($a.CoreCases[$id] -cnotin @('Passed','Failed')) { throw 'core' } }
+      foreach ($name in 'ReportSha256','JunitSha256') { if ($a[$name] -cnotmatch '^[0-9a-f]{64}\z') { throw 'hash' } }
+    }
     if ($r.Publication.Archive -cne 'Published' -or $r.Publication.Latest -cne 'Published' -or $r.Publication.Mail -cne $(if ($ExpectMail) { 'UpstreamUnverified' } else { 'Disabled' }) -or
         $r.Publication.WebApp -cne $(if ($ExpectWebApp) { 'Published' } else { 'Disabled' })) { throw 'publication' }
     $r

@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][string]$Root,
-  [Parameter(Mandatory)][ValidateSet('WithPester','MissingPester')][string]$Scenario
+  [Parameter(Mandatory)][ValidateSet('WithPester','MissingPester')][string]$Scenario,
+  [string]$EnginePath = "$Root/engine/pwsh"
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,7 +11,7 @@ Import-Module "$PSHOME/Modules/Microsoft.PowerShell.Management/Microsoft.PowerSh
 Import-Module "$PSHOME/Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1"
 Import-Module "$PSHOME/Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1"
 $env:PSModulePath = "$Root/modules:$PSHOME/Modules"
-if ([Environment]::ProcessPath -cne "$Root/engine/pwsh" -or $PSVersionTable.PSVersion.ToString() -cne '7.6.6') {
+if ([Environment]::ProcessPath -cne $EnginePath -or $PSVersionTable.PSVersion.ToString() -cne '7.6.6') {
   throw 'Unexpected qualification engine.'
 }
 # Load the actual candidate modules once, then keep the fixture's command
@@ -383,6 +384,18 @@ if ($Scenario -ceq 'MissingPester') {
     throw 'Published report bytes differ from the attested HTML.'
   }
   Write-Output 'Accepted mixed Native/Pester results with policy and Investigate findings.'
+  # Also verify normal azd entry (no -EnableMaester300Evidence switch) with the pinned 3.0.0 lock.
+  $state.Mode = 'clean'
+  $state.Uploads.Clear()
+  $state.PublishedHashes.Clear()
+  $state.Receipt = $null
+  $null = & $runner
+  $counts = $state.Receipt.Assessment.Counts
+  if ($state.Uploads.Count -ne 4 -or $state.Receipt.Kind -cne 'MaesterContainer300Assessment' -or
+      $counts.PassedCount -ne 2 -or $counts.FailedCount -ne 0 -or $counts.InvestigateCount -ne 0 -or $counts.ErrorCount -ne 0) {
+    throw 'Expected normal pinned 3.0.0 entry to publish verified clean evidence.'
+  }
+  Write-Output 'Accepted normal pinned 3.0.0 entry (without -EnableMaester300Evidence) with two passes and zero errors.'
   $state.Mode = 'clean'
   $state.Uploads.Clear()
   $state.PublishedHashes.Clear()

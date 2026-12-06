@@ -69,17 +69,11 @@ jobs:
           --mount type=bind,source="${{ github.workspace }}/scripts/Test-ContainerRuntime.ps1",target=/tmp/Test-ContainerRuntime.ps1,readonly
           maester-runtime:validation pwsh -NoLogo -NoProfile -File /tmp/Test-ContainerRuntime.ps1
 
-      - name: Qualify actual Maester 2.3.0 results and strict gates offline
+      - name: Qualify actual Maester 3.0.0 results and strict evidence gate offline
         run: >-
           docker run --rm --network none --env POWERSHELL_TELEMETRY_OPTOUT=1 --env DOTNET_CLI_TELEMETRY_OPTOUT=1
           --mount type=bind,source="${{ github.workspace }}",target=/repo,readonly
-          maester-runtime:validation pwsh -NoLogo -NoProfile -File /repo/tests/Invoke-Maester230Compatibility.ps1
-
-      - name: Qualify the unchanged approved drift suite against Maester 2.3.0
-        run: >-
-          docker run --rm --network none --env POWERSHELL_TELEMETRY_OPTOUT=1 --env DOTNET_CLI_TELEMETRY_OPTOUT=1
-          --mount type=bind,source="${{ github.workspace }}",target=/repo,readonly
-          maester-runtime:validation pwsh -NoLogo -NoProfile -File /repo/tests/Invoke-Maester230DriftCompatibility.ps1
+          maester-runtime:validation pwsh -NoLogo -NoProfile -File /repo/tests/Invoke-Maester300EvidenceQualification.ps1 -UseInstalledModules
 
       - name: Verify the packaged ACR production invocation offline
         run: >-
