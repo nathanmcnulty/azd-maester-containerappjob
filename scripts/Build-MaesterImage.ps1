@@ -88,22 +88,32 @@ if ($acrList.Count -eq 0) {
   throw "No Azure Container Registry found in resource group '$resolvedResourceGroupName'. Ensure -IncludeACR was set during provisioning."
 }
 
-$matchingAcr = @()
-if ([string]::IsNullOrWhiteSpace($AcrName)) {
-  $matchingAcr = @($acrList | Where-Object {
-      $tags = if ($_.PSObject.Properties['tags']) { $_.tags } else { $null }
-      $tags -and $tags.PSObject.Properties['environment'] -and
-      $tags.PSObject.Properties['managedBy'] -and
-      $tags.PSObject.Properties['workload'] -and
-      $tags.PSObject.Properties['solution'] -and
-      $tags.environment -eq $EnvironmentName.ToLowerInvariant() -and
-      $tags.managedBy -eq 'azd' -and $tags.workload -eq 'maester' -and
-      $tags.solution -eq 'container-app-job'
-    })
-}
-else {
-  $matchingAcr = @($acrList | Where-Object { $_.name -eq $AcrName })
-}
+$ownedAcrs = @($acrList | Where-Object {
+    $tags = if ($_.PSObject.Properties['tags']) { $_.tags } else { $null }
+    if (-not $tags) { return $false }
+    $getTag = {
+      param($tagObj, [string]$key)
+      if ($tagObj -is [Collections.IDictionary]) {
+        foreach ($k in $tagObj.Keys) {
+          if ([string]::Equals([string]$k, $key, [StringComparison]::OrdinalIgnoreCase)) { return [string]$tagObj[$k] }
+        }
+        return $null
+      }
+      $prop = $tagObj.PSObject.Properties | Where-Object { [string]::Equals($_.Name, $key, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+      if ($null -ne $prop) { return [string]$prop.Value }
+      return $null
+    }
+    [string]::Equals((& $getTag $tags 'environment'), $EnvironmentName, [StringComparison]::OrdinalIgnoreCase) -and
+    [string]::Equals((& $getTag $tags 'managedBy'), 'azd', [StringComparison]::OrdinalIgnoreCase) -and
+    [string]::Equals((& $getTag $tags 'workload'), 'maester', [StringComparison]::OrdinalIgnoreCase) -and
+    [string]::Equals((& $getTag $tags 'solution'), 'container-app-job', [StringComparison]::OrdinalIgnoreCase)
+  })
+$matchingAcr = @(if ([string]::IsNullOrWhiteSpace($AcrName)) {
+    $ownedAcrs
+  }
+  else {
+    $ownedAcrs | Where-Object { [string]::Equals([string]$_.name, $AcrName, [StringComparison]::OrdinalIgnoreCase) }
+  })
 if ($matchingAcr.Count -ne 1) {
   throw "Could not identify one Maester Azure Container Registry in resource group '$resolvedResourceGroupName'. Pass -AcrName from the deployment output."
 }

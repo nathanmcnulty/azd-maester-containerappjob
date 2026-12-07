@@ -262,18 +262,24 @@ Describe 'Maester 3.0.0 live-promotion candidate, compatibility guards, and offl
         Should -Throw "*compatibility.v3.incompatibleConfiguration*$($sw.Feature)*c4*"
     }
 
-    # PowerShell unambiguous binding prefixes and Unicode dash characters (-, U+2013, U+2014, U+2015)
-    $dashChars = @('-', [char]0x2013, [char]0x2014, [char]0x2015)
+    # PowerShell unambiguous binding prefixes and single/double dash characters (-, --, U+2013, U+2014, U+2015)
+    $dashPrefixes = @('-', '--', [char]0x2013, [char]0x2014, [char]0x2015, "$([char]0x2013)$([char]0x2013)", "-$([char]0x2013)")
     foreach ($prefixCase in @(
+        @{ Prefix = 'EnableCustomTests'; Feature = 'ENABLE_CUSTOM_TESTS' }
         @{ Prefix = 'EnableCustom'; Feature = 'ENABLE_CUSTOM_TESTS' }
         @{ Prefix = 'EnableC'; Feature = 'ENABLE_CUSTOM_TESTS' }
+        @{ Prefix = 'EnableApprovedDrift'; Feature = 'ENABLE_APPROVED_DRIFT' }
         @{ Prefix = 'EnableApproved'; Feature = 'ENABLE_APPROVED_DRIFT' }
         @{ Prefix = 'EnableA'; Feature = 'ENABLE_APPROVED_DRIFT' }
       )) {
-      foreach ($dash in $dashChars) {
+      foreach ($dash in $dashPrefixes) {
         $prefixBare = New-TargetJobFixture -Containers @(@{ name = 'c-prefix'; args = @("$dash$($prefixCase.Prefix)") })
         { Assert-MaesterRuntimeCompatibility -LockPath $lock300Path -Stage 'Build' -TargetJob $prefixBare } |
           Should -Throw "*compatibility.v3.incompatibleConfiguration*$($prefixCase.Feature)*c-prefix*"
+
+        $prefixTrue = New-TargetJobFixture -Containers @(@{ name = 'c-true'; args = @("$dash$($prefixCase.Prefix):`$true") })
+        { Assert-MaesterRuntimeCompatibility -LockPath $lock300Path -Stage 'Build' -TargetJob $prefixTrue } |
+          Should -Throw "*compatibility.v3.incompatibleConfiguration*$($prefixCase.Feature)*c-true*"
 
         $secretArgValue = 'do-not-leak-arg-val-99'
         $prefixIndet = New-TargetJobFixture -Containers @(@{ name = 'c-indet'; args = @("$dash$($prefixCase.Prefix):$secretArgValue") })
@@ -289,6 +295,25 @@ Describe 'Maester 3.0.0 live-promotion candidate, compatibility guards, and offl
         $prefixFalse = New-TargetJobFixture -Containers @(@{ name = 'c-false'; args = @("$dash$($prefixCase.Prefix):`$false") })
         { Assert-MaesterRuntimeCompatibility -LockPath $lock300Path -Stage 'PreProvision' -TargetJob $prefixFalse } | Should -Not -Throw
       }
+    }
+
+    # Verify actual pwsh -File double-dash binding for both feature switches on the real runner
+    $pwshBin = (Get-Process -Id $PID).Path
+    $runnerProbeDir = Join-Path $TestDrive 'runner-doubledash-probe'
+    New-Item -ItemType Directory -Path $runnerProbeDir -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $repo 'scripts/Invoke-MaesterContainerJob.ps1') -Destination (Join-Path $runnerProbeDir 'Invoke-MaesterContainerJob.ps1') -Force
+    Copy-Item -LiteralPath (Join-Path $repo 'runtime-packages.lock.json') -Destination (Join-Path $runnerProbeDir 'runtime-packages.lock.json') -Force
+    $probeRunner = Join-Path $runnerProbeDir 'Invoke-MaesterContainerJob.ps1'
+
+    foreach ($probeCase in @(
+        @{ Arg = '--EnableC'; ExpectedError = 'custom\.invalidRunnerOptions' }
+        @{ Arg = '--EnableCustomTests'; ExpectedError = 'custom\.invalidRunnerOptions' }
+        @{ Arg = '--EnableA'; ExpectedError = 'assessment\.v3\.incompatibleOptions' }
+        @{ Arg = '--EnableApprovedDrift'; ExpectedError = 'assessment\.v3\.incompatibleOptions' }
+      )) {
+      $probeOut = (& $pwshBin -NoProfile -File $probeRunner -ValidateRuntimeOnly $probeCase.Arg 2>&1 | Out-String)
+      $LASTEXITCODE | Should -Not -Be 0
+      $probeOut | Should -Match $probeCase.ExpectedError
     }
 
     # Unrelated switch starting with -Enable does not false-positive
@@ -1199,6 +1224,129 @@ Describe 'Maester 3.0.0 live-promotion candidate, compatibility guards, and offl
         Remove-Module $mod -Force -ErrorAction SilentlyContinue
       }
       Remove-Variable OwnershipHandoffState -Scope Global -ErrorAction SilentlyContinue
+    }
+  }
+
+  It 'uses Ordinal equality for azd environment identity across process, default, named, and ownership checks while keeping Azure resource IDs case-insensitive' {
+    . (Join-Path $repo 'scripts/Resolve-DeploymentTargets.ps1')
+    Import-Module (Join-Path $repo 'scripts/Maester-ResourceGroupMetadata.psm1') -Force
+    $sub = '11111111-1111-4111-8111-111111111111'
+    $tenant = '22222222-2222-4222-8222-222222222222'
+    $rg = 'rg-lab-eastus2'
+    $requestedEnv = 'lab'
+    $softHyphenEnv = "l$([char]0x00AD)ab"
+    $caseDiffEnv = 'Lab'
+
+    $savedEnvName = $env:AZURE_ENV_NAME
+    $savedAz = (Get-Command az -CommandType Function -ErrorAction SilentlyContinue).ScriptBlock
+    $savedAzd = (Get-Command azd -CommandType Function -ErrorAction SilentlyContinue).ScriptBlock
+    $global:OrdinalEnvState = @{
+      DefaultEnv = $requestedEnv
+      NamedEnv   = $requestedEnv
+      Sub        = $sub
+      Tenant     = $tenant
+      Rg         = $rg
+      ArmReads   = 0
+      AzdWrites  = 0
+    }
+    try {
+      function global:azd {
+        $a = @($args); $s = $global:OrdinalEnvState; $global:LASTEXITCODE = 0
+        if ($a[0] -eq 'env' -and $a[1] -eq 'get-values') {
+          $envVal = if ($a -contains '-e') { $s.NamedEnv } else { $s.DefaultEnv }
+          return (@{
+            AZURE_ENV_NAME        = $envVal
+            AZURE_SUBSCRIPTION_ID = $s.Sub
+            AZURE_TENANT_ID       = $s.Tenant
+            AZURE_RESOURCE_GROUP  = $s.Rg
+          } | ConvertTo-Json -Compress)
+        }
+        if ($a[0] -eq 'env' -and $a[1] -eq 'set') { $s.AzdWrites++; return }
+        throw "Unexpected azd command: $($a -join ' ')"
+      }
+      function global:az {
+        $a = @($args); $s = $global:OrdinalEnvState; $global:LASTEXITCODE = 0
+        $s.ArmReads++
+        $upperId = "/SUBSCRIPTIONS/$($s.Sub.ToUpperInvariant())/RESOURCEGROUPS/$($s.Rg.ToUpperInvariant())"
+        return (@{
+          id         = $upperId
+          name       = $s.Rg.ToUpperInvariant()
+          location   = 'eastus2'
+          tags       = @{ 'maester-ownership-id' = '33333333-3333-4333-8333-333333333333' }
+          properties = @{ provisioningState = 'Succeeded' }
+        } | ConvertTo-Json -Depth 5 -Compress)
+      }
+      Mock Get-AzCliSubscriptionContext -ModuleName Maester-ResourceGroupMetadata {
+        @{ id = $sub; tenantId = $tenant }
+      }
+
+      foreach ($mismatchEnv in @($softHyphenEnv, $caseDiffEnv)) {
+        # 1. Process check
+        $env:AZURE_ENV_NAME = $mismatchEnv
+        { Assert-MaesterAzdEnvironmentContext -EnvironmentName $requestedEnv } |
+          Should -Throw '*process Azure environment*'
+
+        # 2. Default azd env check
+        Remove-Item Env:AZURE_ENV_NAME -ErrorAction SilentlyContinue
+        $global:OrdinalEnvState.DefaultEnv = $mismatchEnv
+        $global:OrdinalEnvState.NamedEnv = $requestedEnv
+        { Assert-MaesterAzdEnvironmentContext -EnvironmentName $requestedEnv } |
+          Should -Throw '*default azd environment*'
+
+        # 3. Named azd env checks (Get-MaesterDeploymentValues & Resolve-MaesterPreProvisionContext)
+        $global:OrdinalEnvState.DefaultEnv = $requestedEnv
+        $global:OrdinalEnvState.NamedEnv = $mismatchEnv
+        { Get-MaesterDeploymentValues -EnvironmentName $requestedEnv -SubscriptionId $sub -ResourceGroupName $rg } |
+          Should -Throw '*requested azd environment*'
+        { Resolve-MaesterPreProvisionContext -EnvironmentName $requestedEnv -SubscriptionId $sub -TenantId $tenant } |
+          Should -Throw '*requested azd environment*'
+
+        # 4. Resource-group metadata named azd env check & ownership receipt binding check
+        $proj = Join-Path $TestDrive ("ordinal-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path (Join-Path $proj ".azure/$requestedEnv") -Force | Out-Null
+        $receiptPath = Join-Path $proj ".azure/$requestedEnv/maester-infrastructure-ownership.json"
+        $rgId = "/subscriptions/$sub/resourceGroups/$rg"
+
+        # 4a. Mismatched AZURE_ENV_NAME from azd env get-values
+        @{ state = 'Created'; ownershipId = '33333333-3333-4333-8333-333333333333'; binding = @{ environmentName = $requestedEnv; subscriptionId = $sub; tenantId = $tenant; resourceGroupId = $rgId } } |
+          ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $receiptPath
+        $global:OrdinalEnvState.ArmReads = 0; $global:OrdinalEnvState.AzdWrites = 0
+        { Set-MaesterResourceGroupMetadata -ProjectRoot $proj -EnvironmentName $requestedEnv -TenantId $tenant -SubscriptionId $sub -ResourceGroupId $rgId -FreshOwned $true } |
+          Should -Throw '*Selected environment differs*'
+        $global:OrdinalEnvState.ArmReads | Should -Be 0
+        $global:OrdinalEnvState.AzdWrites | Should -Be 0
+
+        # 4b. Mismatched ownership receipt binding.environmentName
+        $global:OrdinalEnvState.NamedEnv = $requestedEnv
+        @{ state = 'Created'; ownershipId = '33333333-3333-4333-8333-333333333333'; binding = @{ environmentName = $mismatchEnv; subscriptionId = $sub; tenantId = $tenant; resourceGroupId = $rgId } } |
+          ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $receiptPath
+        $global:OrdinalEnvState.AzdWrites = 0
+        { Set-MaesterResourceGroupMetadata -ProjectRoot $proj -EnvironmentName $requestedEnv -TenantId $tenant -SubscriptionId $sub -ResourceGroupId $rgId -FreshOwned $true } |
+          Should -Throw '*ownership marker differs*'
+        $global:OrdinalEnvState.AzdWrites | Should -Be 0
+      }
+
+      # 5. Exact Ordinal azd env name succeeds even when Azure resource IDs differ in case
+      $global:OrdinalEnvState.DefaultEnv = $requestedEnv
+      $global:OrdinalEnvState.NamedEnv = $requestedEnv
+      $projOk = Join-Path $TestDrive ("ordinal-ok-" + [guid]::NewGuid().ToString('N'))
+      New-Item -ItemType Directory -Path (Join-Path $projOk ".azure/$requestedEnv") -Force | Out-Null
+      $rgIdMixed = "/Subscriptions/$($sub.ToUpperInvariant())/ResourceGroups/$($rg.ToUpperInvariant())"
+      @{ state = 'Created'; ownershipId = '33333333-3333-4333-8333-333333333333'; binding = @{ environmentName = $requestedEnv; subscriptionId = $sub; tenantId = $tenant; resourceGroupId = $rgIdMixed } } |
+        ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $projOk ".azure/$requestedEnv/maester-infrastructure-ownership.json")
+      $global:OrdinalEnvState.AzdWrites = 0
+      { Set-MaesterResourceGroupMetadata -ProjectRoot $projOk -EnvironmentName $requestedEnv -TenantId $tenant -SubscriptionId $sub -ResourceGroupId $rgIdMixed -FreshOwned $true } |
+        Should -Not -Throw
+      $global:OrdinalEnvState.AzdWrites | Should -Be 1
+    }
+    finally {
+      if ($null -eq $savedEnvName) { Remove-Item Env:AZURE_ENV_NAME -ErrorAction SilentlyContinue }
+      else { $env:AZURE_ENV_NAME = $savedEnvName }
+      Remove-Item function:az, function:azd -ErrorAction SilentlyContinue
+      if ($savedAz) { Set-Item function:global:az $savedAz }
+      if ($savedAzd) { Set-Item function:global:azd $savedAzd }
+      Remove-Module Maester-ResourceGroupMetadata -Force -ErrorAction SilentlyContinue
+      Remove-Variable OrdinalEnvState -Scope Global -ErrorAction SilentlyContinue
     }
   }
 

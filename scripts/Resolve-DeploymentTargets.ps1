@@ -2,11 +2,12 @@ function Assert-MaesterAzdEnvironmentContext {
   [CmdletBinding()]
   param([Parameter(Mandatory)][string]$EnvironmentName)
 
-  if ($env:AZURE_ENV_NAME -and $env:AZURE_ENV_NAME -cne $EnvironmentName) {
+  if ($env:AZURE_ENV_NAME -and -not [string]::Equals([string]$env:AZURE_ENV_NAME, $EnvironmentName, [StringComparison]::Ordinal)) {
     throw 'The process Azure environment differs from the requested azd environment.'
   }
   $defaultValues = & azd env get-values --output json | ConvertFrom-Json -AsHashtable
-  if ($LASTEXITCODE -ne 0 -or -not $defaultValues -or $defaultValues['AZURE_ENV_NAME'] -cne $EnvironmentName) {
+  $defaultEnv = if ($defaultValues -is [Collections.IDictionary] -and $defaultValues.Contains('AZURE_ENV_NAME')) { [string]$defaultValues['AZURE_ENV_NAME'] } else { '' }
+  if ($LASTEXITCODE -ne 0 -or -not ($defaultValues -is [Collections.IDictionary]) -or -not [string]::Equals($defaultEnv, $EnvironmentName, [StringComparison]::Ordinal)) {
     throw 'The default azd environment differs from the requested environment.'
   }
   return $defaultValues
@@ -18,7 +19,8 @@ function Get-MaesterDeploymentValues {
 
   Assert-MaesterAzdEnvironmentContext -EnvironmentName $EnvironmentName | Out-Null
   $values = & azd env get-values -e $EnvironmentName --output json | ConvertFrom-Json -AsHashtable
-  if ($LASTEXITCODE -ne 0 -or -not $values -or $values['AZURE_ENV_NAME'] -cne $EnvironmentName -or
+  $namedEnv = if ($values -is [Collections.IDictionary] -and $values.Contains('AZURE_ENV_NAME')) { [string]$values['AZURE_ENV_NAME'] } else { '' }
+  if ($LASTEXITCODE -ne 0 -or -not ($values -is [Collections.IDictionary]) -or -not [string]::Equals($namedEnv, $EnvironmentName, [StringComparison]::Ordinal) -or
       $values['AZURE_SUBSCRIPTION_ID'] -ine $SubscriptionId -or
       ($values['AZURE_RESOURCE_GROUP'] -and $values['AZURE_RESOURCE_GROUP'] -ine $ResourceGroupName)) {
     throw 'The requested azd environment and selected Azure subscription/resource group could not be verified.'
@@ -75,7 +77,7 @@ function Resolve-MaesterPreProvisionContext {
   $namedSub = if ($namedValues -is [Collections.IDictionary] -and $namedValues.Contains('AZURE_SUBSCRIPTION_ID')) { [string]$namedValues['AZURE_SUBSCRIPTION_ID'] } else { '' }
   $namedTenant = if ($namedValues -is [Collections.IDictionary] -and $namedValues.Contains('AZURE_TENANT_ID')) { [string]$namedValues['AZURE_TENANT_ID'] } else { '' }
   if ($LASTEXITCODE -ne 0 -or -not ($namedValues -is [Collections.IDictionary]) -or
-      $namedEnv -cne $EnvironmentName -or $namedSub -ine $SubscriptionId -or $namedTenant -ine $TenantId) {
+      -not [string]::Equals($namedEnv, $EnvironmentName, [StringComparison]::Ordinal) -or $namedSub -ine $SubscriptionId -or $namedTenant -ine $TenantId) {
     throw 'The requested azd environment and selected Azure subscription/tenant could not be verified.'
   }
 

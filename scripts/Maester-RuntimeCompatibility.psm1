@@ -225,9 +225,10 @@ function Add-CompatibilitySwitchBlockers {
     @{ Name = 'EnableApprovedDrift'; MinPrefix = 'EnableA'; Label = 'ENABLE_APPROVED_DRIFT (ApprovedDrift)' }
   )
   $suffix = if ($ContextLabel) { " on $ContextLabel" } else { '' }
-  # Match PowerShell parameter dash characters (-, U+2013, U+2014, U+2015) and
-  # unambiguous switch binding prefixes without evaluating command expressions.
-  $pattern = '(?i)(?:^|[\s"''`;&|(])[\-\u2013\u2014\u2015]([A-Za-z][A-Za-z0-9_]*)(?::([^\s"''`;&|)]*))?(?=$|[\s"''`;&|)])'
+  # Match single- or double-dash PowerShell parameter prefixes (-, --, U+2013,
+  # U+2014, U+2015, as bound by pwsh -File) and unambiguous switch prefixes
+  # without evaluating command expressions.
+  $pattern = '(?i)(?:^|[\s"''`;&|(])[\-\u2013\u2014\u2015]{1,2}([A-Za-z][A-Za-z0-9_]*)(?::([^\s"''`;&|)]*))?(?=$|[\s"''`;&|)])'
 
   foreach ($token in $Tokens) {
     if ($null -eq $token) { continue }

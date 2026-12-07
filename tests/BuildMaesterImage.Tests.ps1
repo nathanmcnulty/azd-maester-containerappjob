@@ -1,5 +1,7 @@
 Describe 'Maester ACR image target' {
   BeforeAll {
+    # Ensure Pester can attach Mock azd even on bare runners without azd installed.
+    function azd { throw 'azd stub should be mocked' }
     Import-Module (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts/vendor/Azd.MaesterHooks/Maester-SetupHelpers.psm1') -Force
     Import-Module (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts/Maester-RuntimeCompatibility.psm1') -Force
     $buildScript = Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts/Build-MaesterImage.ps1'
@@ -279,6 +281,45 @@ Describe 'Maester ACR image target' {
       & $buildScript -SubscriptionId $subscriptionId -TenantId $tenantId -ResourceGroupName $resourceGroupName `
         -EnvironmentName $environmentName -ContainerAppJobName $deployedJobName `
         -AcrName 'missingregistry'
+    } | Should -Throw '*Could not identify one Maester Azure Container Registry*'
+    $global:maesterBuildCalls | Should -Be 0
+    Should -Invoke Invoke-RestMethod -Times 0 -Exactly
+  }
+
+  It 'rejects an explicit registry name whose ownership tags do not match before building' {
+    $softHyphenEnv = "very$([char]0x00AD)longenvironment"
+    foreach ($badTags in @(
+        @{ environment = $environmentName; managedBy = 'azd'; workload = 'maester'; solution = 'other' }
+        @{ environment = 'otherenv'; managedBy = 'azd'; workload = 'maester'; solution = 'container-app-job' }
+        @{ environment = $softHyphenEnv; managedBy = 'azd'; workload = 'maester'; solution = 'container-app-job' }
+        @{ environment = $environmentName; workload = 'maester'; solution = 'container-app-job' }
+      )) {
+      $global:maesterAcrListResponse = (@(@{
+            name        = 'crmaestertest'
+            loginServer = 'crmaestertest.azurecr.io'
+            tags        = $badTags
+          }) | ConvertTo-Json -Depth 5 -Compress)
+      Mock Invoke-RestMethod { throw 'Unexpected ARM request' }
+
+      {
+        & $buildScript -SubscriptionId $subscriptionId -TenantId $tenantId -ResourceGroupName $resourceGroupName `
+          -EnvironmentName $environmentName -ContainerAppJobName $deployedJobName `
+          -AcrName 'crmaestertest'
+      } | Should -Throw '*Could not identify one Maester Azure Container Registry*'
+      $global:maesterBuildCalls | Should -Be 0
+      Should -Invoke Invoke-RestMethod -Times 0 -Exactly
+    }
+  }
+
+  It 'rejects a deployment-output-selected registry whose ownership tags do not match before building' {
+    $global:maesterDefaultAzdValues['acrName'] = 'recordedacr'
+    $global:maesterNamedAzdValues['acrName'] = 'recordedacr'
+    $global:maesterAcrListResponse = '[{"name":"recordedacr","loginServer":"recordedacr.azurecr.io","tags":{"environment":"verylongenvironment","managedBy":"azd","workload":"maester","solution":"other"}}]'
+    Mock Invoke-RestMethod { throw 'Unexpected ARM request' }
+
+    {
+      & $buildScript -SubscriptionId $subscriptionId -TenantId $tenantId -ResourceGroupName $resourceGroupName `
+        -EnvironmentName $environmentName -ContainerAppJobName $deployedJobName
     } | Should -Throw '*Could not identify one Maester Azure Container Registry*'
     $global:maesterBuildCalls | Should -Be 0
     Should -Invoke Invoke-RestMethod -Times 0 -Exactly

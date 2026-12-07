@@ -28,7 +28,7 @@ Describe 'Actual deployment entrypoint target guards (offline)' {
       }
       if ($a[0] -eq 'acr') {
         if (($a -join ' ') -notlike "*--subscription $($s.Sub)*") { throw 'Unscoped ACR call' }
-        if ($a[1] -eq 'list') { return '[{"name":"selectedacr","loginServer":"selectedacr.azurecr.io"}]' }
+        if ($a[1] -eq 'list') { return '[{"name":"selectedacr","loginServer":"selectedacr.azurecr.io","tags":{"environment":"selected","managedBy":"azd","workload":"maester","solution":"container-app-job"}}]' }
         if ($a[1] -eq 'build') { $s.Builds++; return }
         if ($a[1] -eq 'manifest') { return ('sha256:' + ('a' * 64)) }
       }
