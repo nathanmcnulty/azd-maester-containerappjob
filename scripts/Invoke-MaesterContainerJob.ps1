@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 # Invoke-MaesterContainerJob.ps1
 # Runner script for the Container App Job. Non-ACR execution uses the verified private runtime bundle;
 # ACR execution uses the runner packaged under /opt/maester in the image.
@@ -7,6 +7,7 @@
 [CmdletBinding()]
 param(
   [switch]$ValidateRuntimeOnly,
+  [switch]$EnableMaester300Evidence,
   [switch]$EnableCustomTests,
   [string]$CustomPackageRoot,
   [string]$CustomManifestSha256,
@@ -176,11 +177,13 @@ function Get-PlainToken {
 }
 
 function Set-BlobContent {
+  [CmdletBinding(DefaultParameterSetName = 'File')]
   param(
     [Parameter(Mandatory = $true)][string]$AccountName,
     [Parameter(Mandatory = $true)][string]$Container,
     [Parameter(Mandatory = $true)][string]$BlobName,
-    [Parameter(Mandatory = $true)][string]$SourcePath,
+    [Parameter(Mandatory, ParameterSetName = 'File')][string]$SourcePath,
+    [Parameter(Mandatory, ParameterSetName = 'Bytes')][byte[]]$SourceBytes,
     [Parameter(Mandatory = $true)][string]$StorageToken,
     [Parameter(Mandatory = $true)][string]$ContentType,
     [string]$AccessTier = 'Cool',
@@ -200,16 +203,23 @@ function Set-BlobContent {
     $headers['x-ms-blob-content-encoding'] = $ContentEncoding
   }
 
-  Invoke-RestMethod -Method Put -Uri $uri -Headers $headers -InFile $SourcePath -ContentType $ContentType -ErrorAction Stop | Out-Null
+  $content = if ($PSCmdlet.ParameterSetName -eq 'Bytes') { @{ Body = $SourceBytes } } else { @{ InFile = $SourcePath } }
+  Invoke-RestMethod -Method Put -Uri $uri -Headers $headers @content -ContentType $ContentType -ErrorAction Stop | Out-Null
 }
 
 function Compress-GzipFile {
+  [CmdletBinding(DefaultParameterSetName = 'File')]
   param(
-    [Parameter(Mandatory = $true)][string]$InputPath,
+    [Parameter(Mandatory, ParameterSetName = 'File')][string]$SourcePath,
+    [Parameter(Mandatory, ParameterSetName = 'Bytes')][byte[]]$SourceBytes,
     [Parameter(Mandatory = $true)][string]$OutputPath
   )
 
-  $inputStream = [System.IO.File]::OpenRead($InputPath)
+  $inputStream = if ($PSCmdlet.ParameterSetName -eq 'Bytes') {
+    [System.IO.MemoryStream]::new($SourceBytes, $false)
+  } else {
+    [System.IO.File]::OpenRead($SourcePath)
+  }
   try {
     $outputStream = [System.IO.File]::Create($OutputPath)
     try {
@@ -231,10 +241,12 @@ function Compress-GzipFile {
 }
 
 function Publish-WebAppContent {
+  [CmdletBinding(DefaultParameterSetName = 'File')]
   param(
     [Parameter(Mandatory = $true)][string]$AppName,
     [Parameter(Mandatory = $true)][string]$AppResourceGroupName,
-    [Parameter(Mandatory = $true)][string]$SourcePath
+    [Parameter(Mandatory, ParameterSetName = 'File')][string]$SourcePath,
+    [Parameter(Mandatory, ParameterSetName = 'Bytes')][byte[]]$SourceBytes
   )
 
   # Use ARM bearer token for Kudu VFS API (works with SCM basic auth disabled)
@@ -245,7 +257,8 @@ function Publish-WebAppContent {
   }
 
   $kuduUri = "https://$AppName.scm.azurewebsites.net/api/vfs/site/wwwroot/index.html"
-  Invoke-RestMethod -Method Put -Uri $kuduUri -Headers $kuduHeaders -InFile $SourcePath -ContentType 'text/html' -ErrorAction Stop | Out-Null
+  $content = if ($PSCmdlet.ParameterSetName -eq 'Bytes') { @{ Body = $SourceBytes } } else { @{ InFile = $SourcePath } }
+  Invoke-RestMethod -Method Put -Uri $kuduUri -Headers $kuduHeaders @content -ContentType 'text/html' -ErrorAction Stop | Out-Null
 
   Write-Output "Published latest report to Web App '$AppName' as index.html"
 }
@@ -261,6 +274,23 @@ $packageLock = Get-Content -LiteralPath $lockPath -Raw -ErrorAction Stop | Conve
 $moduleVersions = @{}
 foreach ($package in $packageLock.packages) { $moduleVersions[[string]$package.name] = [string]$package.version }
 $requiredModules = @('Az.Accounts', 'Microsoft.Graph.Authentication', 'Pester', 'Maester', 'DnsClient-PS')
+
+$useMaester300 = [bool]$EnableMaester300Evidence -or ($moduleVersions['Maester'] -ceq '3.0.0')
+if ($useMaester300) {
+  $candidatePin = @($packageLock.packages | Where-Object name -CEQ 'Maester')
+  if ($candidatePin.Count -ne 1 -or $candidatePin[0].version -isnot [string] -or
+      -not [StringComparer]::Ordinal.Equals($candidatePin[0].version, '3.0.0') -or
+      $candidatePin[0].sha256 -isnot [string] -or
+      -not [StringComparer]::Ordinal.Equals($candidatePin[0].sha256, '56803C2BFE4091DD25F9A3E2BE5B946805DDC8794D08C24C9835B096EF663C10')) {
+    throw 'assessment.v3.candidateLockRequired'
+  }
+  if ($EnableCustomTests -or $EnableApprovedDrift -or -not [string]::IsNullOrWhiteSpace($env:MAIL_RECIPIENT)) {
+    throw 'assessment.v3.incompatibleOptions'
+  }
+  if (-not [StringComparer]::Ordinal.Equals($PSVersionTable.PSVersion.ToString(), '7.6.6')) {
+    throw 'assessment.v3.candidateEngineRequired'
+  }
+}
 
 # Read config from environment variables
 $StorageAccountName = $env:STORAGE_ACCOUNT_NAME
@@ -361,6 +391,11 @@ try {
   }
 }
 catch {
+}
+
+if ($useMaester300) {
+  $azureTenantId = (Get-AzContext -ErrorAction Stop).Tenant.Id
+  $candidateTenantIds = @($tenantId, $azureTenantId, $env:AZURE_TENANT_ID)
 }
 
 if ($EnableCustomTests) {
@@ -500,46 +535,54 @@ $tempRoot = $null
 $approvedDriftRun = $null
 $approvedDriftPrimaryFailure = $null
 $approvedDriftReceipt = $null
-if (-not $EnableApprovedDrift -and -not $EnableCustomTests) {
+if ($useMaester300) {
+  $tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-300-').FullName
+}
+elseif (-not $EnableApprovedDrift -and -not $EnableCustomTests) {
   $tempRoot = Join-Path -Path $tempBase -ChildPath ("maester-{0}-{1}" -f (Get-Date -Format 'yyyyMMddHHmmss'), [guid]::NewGuid().ToString('N'))
   New-Item -Path $tempRoot -ItemType Directory -Force | Out-Null
 }
 
-$maesterModule = if ($EnableCustomTests) { Get-Module -Name Maester } else { Get-Module -Name Maester -ListAvailable }
-$maesterModule = $maesterModule |
-  Where-Object { $_.Version -eq [version]'2.3.0' } |
-  Select-Object -First 1
-if (-not $maesterModule) {
-  throw 'Maester module version 2.3.0 was not found after import.'
-}
-
-$moduleRoot = Split-Path -Path $maesterModule.Path -Parent
-$testsCandidates = @(
-  (Join-Path -Path $moduleRoot -ChildPath 'maester-tests')
-  (Join-Path -Path $moduleRoot -ChildPath 'tests')
-)
-
-$testsPath = $null
-foreach ($candidate in $testsCandidates) {
-  if (-not (Test-Path -Path $candidate -PathType Container)) {
-    continue
-  }
-
-  $testFile = Get-ChildItem -Path $candidate -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($testFile) {
-    $testsPath = $candidate
-    break
-  }
-}
-
-if (-not $testsPath) {
-  throw "Could not locate Maester test files under module path '$moduleRoot'."
-}
-
-Write-Output "Using Maester test path: $testsPath"
-
 $approvedDriftRun = $null
 try {
+if ($useMaester300) {
+  $testsPath = Join-Path $tempRoot 'no-custom-tests'
+  $null = New-Item -ItemType Directory -Path $testsPath -ErrorAction Stop
+}
+else {
+  $maesterModule = if ($EnableCustomTests) { Get-Module -Name Maester } else { Get-Module -Name Maester -ListAvailable }
+  $maesterModule = $maesterModule |
+    Where-Object { $_.Version -eq [version]'2.3.0' } |
+    Select-Object -First 1
+  if (-not $maesterModule) {
+    throw 'Maester module version 2.3.0 was not found after import.'
+  }
+
+  $moduleRoot = Split-Path -Path $maesterModule.Path -Parent
+  $testsCandidates = @(
+    (Join-Path -Path $moduleRoot -ChildPath 'maester-tests')
+    (Join-Path -Path $moduleRoot -ChildPath 'tests')
+  )
+
+  $testsPath = $null
+  foreach ($candidate in $testsCandidates) {
+    if (-not (Test-Path -Path $candidate -PathType Container)) {
+      continue
+    }
+
+    $testFile = Get-ChildItem -Path $candidate -Recurse -Filter '*.Tests.ps1' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($testFile) {
+      $testsPath = $candidate
+      break
+    }
+  }
+
+  if (-not $testsPath) {
+    throw "Could not locate Maester test files under module path '$moduleRoot'."
+  }
+
+  Write-Output "Using Maester test path: $testsPath"
+}
 if ($EnableApprovedDrift) {
   Import-Module (Join-Path $PSScriptRoot 'Maester.DriftInputs.psm1') -Force -ErrorAction Stop
   Import-Module (Join-Path $PSScriptRoot 'Maester.DriftRun.psm1') -Force -ErrorAction Stop
@@ -571,7 +614,7 @@ if ($EnableCustomTests) {
 }
 
 # BEGIN What-If test preparation
-if (-not $EnableApprovedDrift) {
+if (-not $EnableApprovedDrift -and -not $useMaester300) {
   $preparedTests = Initialize-MaesterAssessmentTests -SourcePath $testsPath -DestinationPath (Join-Path $tempRoot 'maester-tests') -ErrorAction Stop
   $testsPath = $preparedTests.TestsPath
   Write-Output ('MAESTER_TEST_COMPATIBILITY_V1:' + ($preparedTests.Compatibility | ConvertTo-Json -Depth 3 -Compress))
@@ -627,7 +670,15 @@ try {
   }
   else {
     [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', [System.Management.Automation.Language.NullString]::Value, 'Process')
-    if ($EnableCustomTests) {
+    if ($useMaester300) {
+      $candidateRunId = [guid]::NewGuid().ToString('D')
+      $maesterInvokeParameters.Config = @{ Metadata = @{ RunId = $candidateRunId } }
+      $maesterInvokeParameters.SkipPack = $true
+      $maesterInvokeParameters.SkipGraphConnect = $true
+      $maesterInvokeParameters.ExcludeTestId = @('MT.1060')
+      $maesterOutput = @(Invoke-Maester @maesterInvokeParameters 2>&1)
+    }
+    elseif ($EnableCustomTests) {
       Assert-MaesterCustomComposite -TestsPath $testsPath -ExpectedInventory $customInventory -ErrorAction Stop
       $maesterOutput = @(Invoke-Maester @maesterInvokeParameters 2>&1)
       if (@($maesterOutput | Where-Object { $_ -is [Management.Automation.ErrorRecord] }).Count) {
@@ -664,6 +715,12 @@ if ($EnableApprovedDrift) {
   if (-not (Test-Path -LiteralPath $outputHtmlPath -PathType Leaf)) { throw 'Invoke-Maester did not generate a nonempty HTML report.' }
   Write-Output "Using generated HTML report: $outputHtmlPath"
 }
+elseif ($useMaester300) {
+  $verifiedReportBytes = $null
+  $assessmentEvidence = Get-Maester300AssessmentEvidence -Output $maesterOutput -RunId $candidateRunId `
+    -OutputDirectory $tempRoot -JunitPath $junitPath -ExpectedTenantIds $candidateTenantIds `
+    -VerifiedReportBytes ([ref]$verifiedReportBytes) -ErrorAction Stop
+}
 else {
   $outputHtmlPath = Join-Path $tempRoot 'assessment.html'
   $assessmentEvidence = Get-MaesterAssessmentEvidence -Output $maesterOutput -JunitPath $junitPath -TestsPath $testsPath -ReportPath $outputHtmlPath -ErrorAction Stop
@@ -674,6 +731,8 @@ if ($EnableCustomTests) {
 }
 
 Write-Output "Maester run completed. Report generated successfully."
+
+$reportSource = if ($useMaester300) { @{ SourceBytes = $verifiedReportBytes } } else { @{ SourcePath = $outputHtmlPath } }
 
 # ──────────────────────────────────────────────
 # Upload results to storage
@@ -687,7 +746,7 @@ if (-not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
   $datedArchiveBlob = "maester-report-$timestamp.html.gz"
   $compressedArchivePath = Join-Path -Path $tempRoot -ChildPath $datedArchiveBlob
   try {
-    Compress-GzipFile -InputPath $outputHtmlPath -OutputPath $compressedArchivePath
+    Compress-GzipFile @reportSource -OutputPath $compressedArchivePath
     Set-BlobContent -AccountName $StorageAccountName -Container $ExportContainer -BlobName $datedArchiveBlob -SourcePath $compressedArchivePath -StorageToken $storageToken -ContentType 'application/gzip' -AccessTier 'Cool' -ContentEncoding 'gzip'
     $publication.Archive = 'Published'
     Write-Output "Uploaded archived report (gzip): $datedArchiveBlob"
@@ -698,7 +757,7 @@ if (-not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
   }
 
   try {
-    Set-BlobContent -AccountName $StorageAccountName -Container $DashboardContainer -BlobName 'latest.html' -SourcePath $outputHtmlPath -StorageToken $storageToken -ContentType 'text/html' -AccessTier 'Cool'
+    Set-BlobContent -AccountName $StorageAccountName -Container $DashboardContainer -BlobName 'latest.html' @reportSource -StorageToken $storageToken -ContentType 'text/html' -AccessTier 'Cool'
     $publication.Latest = 'Published'
     Write-Output "Uploaded latest report pointer: latest.html"
   }
@@ -712,7 +771,7 @@ if (-not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
 # ──────────────────────────────────────────────
 
 if (-not [string]::IsNullOrWhiteSpace($WebAppName) -and -not [string]::IsNullOrWhiteSpace($WebAppResourceGroupName)) {
-  Publish-WebAppContent -AppName $WebAppName -AppResourceGroupName $WebAppResourceGroupName -SourcePath $outputHtmlPath
+  Publish-WebAppContent -AppName $WebAppName -AppResourceGroupName $WebAppResourceGroupName @reportSource
   $publication.WebApp = 'Published'
 }
 elseif (-not [string]::IsNullOrWhiteSpace($WebAppName)) {
@@ -724,7 +783,7 @@ elseif (-not [string]::IsNullOrWhiteSpace($WebAppName)) {
 # JUnit remain private; no tests, tenant data, tokens or exception text are logged.
 if (-not $EnableApprovedDrift -and -not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
   $validationReceipt = [ordered]@{
-    SchemaVersion = 1; Kind = 'MaesterContainerAssessment'; ExecutionName = $executionName
+    SchemaVersion = 1; Kind = $(if ($useMaester300) { 'MaesterContainer300Assessment' } else { 'MaesterContainerAssessment' }); ExecutionName = $executionName
     StartedAt = $assessmentStartedAt.ToString('o'); CompletedAt = [datetimeoffset]::UtcNow.ToString('o')
     Source = $evidenceSource
     Runtime = [ordered]@{ PowerShell = $PSVersionTable.PSVersion.ToString(); DotNet = [Environment]::Version.ToString(); Edition = $PSVersionTable.PSEdition; OS = 'Linux'; Architecture = 'X64'; Modules = $evidenceModules }
@@ -742,6 +801,9 @@ catch {
 }
 finally {
   if ($EnableCustomTests -and $tempRoot) {
+    Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction Stop
+  }
+  if ($useMaester300 -and $tempRoot) {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction Stop
   }
   if ($EnableApprovedDrift -and $null -ne $approvedDriftRun) {

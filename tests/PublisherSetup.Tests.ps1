@@ -11,6 +11,7 @@ Describe 'Setup publishes runtime files through the real target-guarded publishe
     }
     Import-Module (Join-Path $root 'scripts/vendor/Azd.MaesterHooks/Maester-SetupHelpers.psm1') -Force
     Import-Module (Join-Path $root 'scripts/Maester-RuntimeFiles.psm1') -Force
+    Import-Module (Join-Path $root 'scripts/Maester-RuntimeCompatibility.psm1') -Force
     function global:az {
       $a = @($args); $s = $global:PublisherSetupState; $global:LASTEXITCODE = 0
       $s.Calls.Add(($a -join ' '))
@@ -68,7 +69,7 @@ Describe 'Setup publishes runtime files through the real target-guarded publishe
       Values = @{ AZURE_ENV_NAME = 'selected'; AZURE_SUBSCRIPTION_ID = $sub; AZURE_RESOURCE_GROUP = 'selected-group'; STORAGE_ACCOUNT_NAME = 'selectedstorage'; WEB_APP_ENABLED = 'false'; containerAppJobName = 'selected-job'; containerAppJobPrincipalId = '33333333-3333-4333-8333-333333333333' }
     }
     # Keep the real modules loaded so their transport mocks survive entrypoint imports.
-    Mock Import-Module {} -ParameterFilter { $Name -like '*Maester-SetupHelpers.psm1' -or $Name -like '*Maester-RuntimeFiles.psm1' -or $Name -like '*Maester-ConsentPlan.psm1' -or $Name -like '*Maester-SetupConsent.psm1' -or $Name -like '*Maester-OwnershipJournal.psm1' -or $Name -like '*Maester-InfrastructureOwnership.psm1' -or $Name -like '*Maester-KeylessMigration.psm1' }
+    Mock Import-Module {} -ParameterFilter { $Name -like '*Maester-SetupHelpers.psm1' -or $Name -like '*Maester-RuntimeFiles.psm1' -or $Name -like '*Maester-ConsentPlan.psm1' -or $Name -like '*Maester-SetupConsent.psm1' -or $Name -like '*Maester-OwnershipJournal.psm1' -or $Name -like '*Maester-InfrastructureOwnership.psm1' -or $Name -like '*Maester-KeylessMigration.psm1' -or $Name -like '*Maester-RuntimeCompatibility.psm1' }
     Mock Assert-GraphAccess {}
     Mock Invoke-GraphRestRequest {
       if ($Method -ne 'GET') { throw 'Unexpected Graph write' }
@@ -87,6 +88,7 @@ Describe 'Setup publishes runtime files through the real target-guarded publishe
         id = $id; name = ($id -split '/')[-1]; type = $(if ($id -like '*/storageAccounts/*') { 'Microsoft.Storage/storageAccounts' } else { 'Microsoft.App/jobs' })
         tags = @{ workload = 'maester'; solution = 'container-app-job'; environment = 'selected'; managedBy = 'azd' }
         identity = @{ type = 'SystemAssigned'; principalId = '33333333-3333-4333-8333-333333333333' }
+        properties = @{ template = @{ containers = @(@{ name = 'maester'; env = @(); command = @(); args = @() }) } }
       }
     }
     Mock Invoke-WebRequest { throw 'Unexpected download outside the runtime module' }

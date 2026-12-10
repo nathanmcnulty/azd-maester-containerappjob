@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
   [Parameter(Mandatory = $false)]
   [string]$SubscriptionId,
@@ -172,6 +172,13 @@ $containerAppJob = Resolve-MaesterMainDeploymentTarget -EnvironmentValues $deplo
   }
 $containerAppJobName = [string]$containerAppJob.name
 $principalId = [string]$containerAppJob.identity.principalId
+
+# Block incompatible 2.3.0 configurations (inline mail, Mail.Send, custom tests,
+# approved drift) before Graph sign-in, consent planning, or job activation.
+Import-Module (Join-Path $PSScriptRoot 'Maester-RuntimeCompatibility.psm1') -Force
+Assert-MaesterRuntimeCompatibility -ProjectRoot $projectRoot -Stage 'Setup' `
+  -EnvironmentValues $deploymentValues -IncludeMailSend ([bool]$IncludeMailSend) `
+  -TargetJob $containerAppJob
 
 function Assert-CurrentSetupTargets {
   Assert-MaesterKeylessProvisioning -SubscriptionId $SubscriptionId -TenantId $TenantId `

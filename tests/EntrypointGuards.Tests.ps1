@@ -28,13 +28,27 @@ Describe 'Actual deployment entrypoint target guards (offline)' {
       }
       if ($a[0] -eq 'acr') {
         if (($a -join ' ') -notlike "*--subscription $($s.Sub)*") { throw 'Unscoped ACR call' }
-        if ($a[1] -eq 'list') { return '[{"name":"selectedacr","loginServer":"selectedacr.azurecr.io"}]' }
+        if ($a[1] -eq 'list') { return '[{"name":"selectedacr","loginServer":"selectedacr.azurecr.io","tags":{"environment":"selected","managedBy":"azd","workload":"maester","solution":"container-app-job"}}]' }
         if ($a[1] -eq 'build') { $s.Builds++; return }
         if ($a[1] -eq 'manifest') { return ('sha256:' + ('a' * 64)) }
       }
       throw "Unexpected offline Azure command: $($a -join ' ')"
     }
-    function global:azd { throw "Unexpected offline azd command: $args" }
+    function global:azd {
+      $a = @($args); $s = $global:EntrypointState; $global:LASTEXITCODE = 0
+      if ($a[0] -eq 'env' -and $a[1] -eq 'get-values') {
+        return (@{
+          AZURE_ENV_NAME             = 'selected'
+          AZURE_SUBSCRIPTION_ID      = $s.Sub
+          AZURE_TENANT_ID            = $s.Tenant
+          AZURE_RESOURCE_GROUP       = 'selected-group'
+          containerAppJobName        = 'selected-job'
+          containerAppJobPrincipalId = '33333333-3333-4333-8333-333333333333'
+          acrName                    = 'selectedacr'
+        } | ConvertTo-Json -Compress)
+      }
+      throw "Unexpected offline azd command: $args"
+    }
     function Invoke-GuardedEntrypoint {
       param([string]$Entry, [switch]$NoTenant)
       $p = @{ SubscriptionId = $global:EntrypointState.Sub; ResourceGroupName = 'selected-group' }
@@ -73,7 +87,12 @@ Describe 'Actual deployment entrypoint target guards (offline)' {
       if ($Method -eq 'POST') { return [pscustomobject]@{ name = 'execution-one' } }
       if ($Uri -like '*/executions/*') { return [pscustomobject]@{ properties = [pscustomobject]@{ status = $global:EntrypointState.Status; template = [pscustomobject]@{ containers = @() } } } }
       return [pscustomobject]@{
-        location = 'eastus'; tags = @{}; identity = @{}
+        id       = "/subscriptions/$($global:EntrypointState.Sub)/resourceGroups/selected-group/providers/Microsoft.App/jobs/selected-job"
+        name     = 'selected-job'
+        type     = 'Microsoft.App/jobs'
+        location = 'eastus'
+        tags     = @{ workload = 'maester'; solution = 'container-app-job'; environment = 'selected'; managedBy = 'azd' }
+        identity = @{ type = 'SystemAssigned'; principalId = '33333333-3333-4333-8333-333333333333' }
         properties = [pscustomobject]@{ configuration = [pscustomobject]@{ registries = @() }; template = [pscustomobject]@{ containers = @([pscustomobject]@{ image = 'old'; env = $global:EntrypointState.Env }) } }
       }
     }
@@ -136,14 +155,50 @@ Describe 'Actual deployment entrypoint target guards (offline)' {
     $global:EntrypointState.Writes | Should -Be 1
   }
 
-  It 'preserves normal mail-enabled postprovision without claiming delivery validation' {
+  It 'preserves normal mail-enabled postprovision on 2.3.0 and refuses inline mail on 3.0.0' {
+    $lock = Get-Content -LiteralPath (Join-Path $root 'runtime-packages.lock.json') -Raw | ConvertFrom-Json
+    $lockedMaester = [string]($lock.packages | Where-Object name -CEQ 'Maester' | Select-Object -First 1).version
     $global:EntrypointState.Env += [pscustomobject]@{ name='MAIL_RECIPIENT'; value='recipient@example.invalid' }
-    $r = Invoke-GuardedEntrypoint Start
-    $r.ValidationPassed | Should -BeTrue
-    $r.ValidationScope | Should -Be 'AssessmentAndBlobWebAppPublication'
-    $r.MailDeliveryVerified | Should -BeFalse
-    $r.PublicationEvidence.Mail | Should -Be 'UpstreamUnverified'
-    $global:EntrypointState.Writes | Should -Be 1
+
+    if ($lockedMaester -ceq '3.0.0') {
+      { Invoke-GuardedEntrypoint Start } | Should -Throw '*validation.mailMustBeDisabled*'
+      $global:EntrypointState.Writes | Should -Be 0
+
+      # Also stage a 2.3.0 rollback lock and prove normal mail-enabled postprovision remains supported there.
+      $stagedRoot = Join-Path $TestDrive 'mail-230-entrypoint'
+      $stagedScripts = Join-Path $stagedRoot 'scripts'
+      New-Item -ItemType Directory -Path (Join-Path $stagedScripts 'vendor/Azd.MaesterHooks') -Force | Out-Null
+      Copy-Item -LiteralPath (Join-Path $root 'scripts/Invoke-JobValidation.ps1') -Destination $stagedScripts
+      Copy-Item -LiteralPath (Join-Path $root 'scripts/Invoke-MaesterContainerJob.ps1') -Destination $stagedScripts
+      Copy-Item -LiteralPath (Join-Path $root 'scripts/Maester.AssessmentEvidence.psm1') -Destination $stagedScripts
+      Copy-Item -LiteralPath (Join-Path $root 'scripts/vendor/Azd.MaesterHooks/Maester-SetupHelpers.psm1') -Destination (Join-Path $stagedScripts 'vendor/Azd.MaesterHooks')
+      $lock230 = Get-Content -LiteralPath (Join-Path $root 'runtime-packages.lock.json') -Raw | ConvertFrom-Json
+      $pin = $lock230.packages | Where-Object name -CEQ 'Maester'
+      $pin.version = '2.3.0'
+      $pin.sha256 = '95F720822D04271F5E15F4665BC017111DC72E17B97E5D0525CB4EC2FF5BD0B0'
+      $lock230 | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $stagedRoot 'runtime-packages.lock.json')
+      Mock Invoke-WebRequest {
+        $MaximumRedirection | Should -Be 0
+        if ($Uri -like '*comp=list*') { return [pscustomobject]@{ Content = '<EnumerationResults />' } }
+        $r230 = New-TestValidationReceipt $stagedRoot -MaesterVersion '2.3.0'
+        $r230.Publication.Mail = 'UpstreamUnverified'
+        return [pscustomobject]@{ Content = ($r230 | ConvertTo-Json -Depth 8) }
+      }
+      $r = & (Join-Path $stagedScripts 'Invoke-JobValidation.ps1') -SubscriptionId $global:EntrypointState.Sub -TenantId $global:EntrypointState.Tenant -ResourceGroupName 'selected-group' -ContainerAppJobName 'selected-job' -PassThru
+      $r.ValidationPassed | Should -BeTrue
+      $r.ValidationScope | Should -Be 'AssessmentAndBlobWebAppPublication'
+      $r.MailDeliveryVerified | Should -BeFalse
+      $r.PublicationEvidence.Mail | Should -Be 'UpstreamUnverified'
+      $global:EntrypointState.Writes | Should -Be 1
+    }
+    else {
+      $r = Invoke-GuardedEntrypoint Start
+      $r.ValidationPassed | Should -BeTrue
+      $r.ValidationScope | Should -Be 'AssessmentAndBlobWebAppPublication'
+      $r.MailDeliveryVerified | Should -BeFalse
+      $r.PublicationEvidence.Mail | Should -Be 'UpstreamUnverified'
+      $global:EntrypointState.Writes | Should -Be 1
+    }
   }
 
   It 'refuses to start without existing receipt data access' {
@@ -204,6 +259,7 @@ Describe 'Setup entrypoint forwards the validated tenant through real Exchange t
     $savedEnv = @{}
     foreach ($name in 'AZURE_ENV_NAME','AZURE_TENANT_ID','INCLUDE_TEAMS','INCLUDE_AZURE','MAIL_RECIPIENT') { $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, $null) }
     Import-Module (Join-Path $root 'scripts/vendor/Azd.MaesterHooks/Maester-SetupHelpers.psm1') -Force
+    Import-Module (Join-Path $root 'scripts/Maester-RuntimeCompatibility.psm1') -Force
     function global:az {
       $a = @($args); $s = $global:ExchangeEntryState; $global:LASTEXITCODE = 0
       if ($a[0] -eq 'rest' -and ($a -join ' ') -like "*--subscription $($s.Sub)*") { return ($s.Metadata | ConvertTo-Json -Compress) }
@@ -239,7 +295,7 @@ Describe 'Setup entrypoint forwards the validated tenant through real Exchange t
       Metadata = @{ id = "/subscriptions/$sub"; subscriptionId = $sub; tenantId = $tenant; displayName = 'Selected'; state = 'Enabled' }
       Values = @{ AZURE_ENV_NAME = 'selected'; AZURE_SUBSCRIPTION_ID = $sub; AZURE_RESOURCE_GROUP = 'selected-group'; STORAGE_ACCOUNT_NAME = 'selectedstorage'; WEB_APP_ENABLED = 'false'; containerAppJobName = 'selected-job'; containerAppJobPrincipalId = '33333333-3333-4333-8333-333333333333' }
     }
-    Mock Import-Module {} -ParameterFilter { $Name -like '*Maester-SetupHelpers.psm1' -or $Name -like '*Maester-ConsentPlan.psm1' -or $Name -like '*Maester-SetupConsent.psm1' -or $Name -like '*Maester-KeylessMigration.psm1' }
+    Mock Import-Module {} -ParameterFilter { $Name -like '*Maester-SetupHelpers.psm1' -or $Name -like '*Maester-ConsentPlan.psm1' -or $Name -like '*Maester-SetupConsent.psm1' -or $Name -like '*Maester-KeylessMigration.psm1' -or $Name -like '*Maester-RuntimeCompatibility.psm1' }
     Mock Assert-GraphAccess {}
     Mock Get-Module { [pscustomobject]@{ Name = 'ExchangeOnlineManagement' } } -ParameterFilter { $Name -eq 'ExchangeOnlineManagement' }
     Mock Invoke-GraphRestRequest {
@@ -268,6 +324,7 @@ Describe 'Setup entrypoint forwards the validated tenant through real Exchange t
         id = $id; name = ($id -split '/')[-1]; type = $type
         tags = @{ workload = 'maester'; solution = 'container-app-job'; environment = 'selected'; managedBy = 'azd' }
         identity = @{ type = 'SystemAssigned'; principalId = '33333333-3333-4333-8333-333333333333' }
+        properties = @{ template = @{ containers = @(@{ name = 'maester'; env = @(); command = @(); args = @() }) } }
       }
     }
   }

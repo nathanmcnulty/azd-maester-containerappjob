@@ -20,7 +20,8 @@ function Set-MaesterResourceGroupMetadata {
   if ($exitCode -ne 0) { throw 'Could not read selected environment for resource-group metadata.' }
   $values = ($raw -join "`n") | ConvertFrom-Json -AsHashtable -ErrorAction Stop
   $groupName = [string]$values['AZURE_RESOURCE_GROUP']
-  if ($values['AZURE_ENV_NAME'] -cne $EnvironmentName -or $values['AZURE_SUBSCRIPTION_ID'] -ine $SubscriptionId.ToString() -or
+  $envNameValue = if ($values -is [Collections.IDictionary] -and $values.Contains('AZURE_ENV_NAME')) { [string]$values['AZURE_ENV_NAME'] } else { '' }
+  if (-not [string]::Equals($envNameValue, $EnvironmentName, [StringComparison]::Ordinal) -or $values['AZURE_SUBSCRIPTION_ID'] -ine $SubscriptionId.ToString() -or
       $values['AZURE_TENANT_ID'] -ine $TenantId.ToString() -or $groupName -cnotmatch '^[A-Za-z0-9_().-]{1,90}$' -or $groupName.EndsWith('.')) {
     throw 'Selected environment differs from the resource-group metadata target.'
   }
@@ -45,7 +46,7 @@ function Set-MaesterResourceGroupMetadata {
     $receipt = Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json -AsHashtable -ErrorAction Stop
     $owner = [guid]::Empty
     if ($receipt['state'] -cnotin @('Created','Ready') -or $receipt['binding']['resourceGroupId'] -ine $expectedId -or
-        $receipt['binding']['environmentName'] -cne $EnvironmentName -or $receipt['binding']['tenantId'] -ine $TenantId.ToString() -or
+        -not [string]::Equals([string]$receipt['binding']['environmentName'], $EnvironmentName, [StringComparison]::Ordinal) -or $receipt['binding']['tenantId'] -ine $TenantId.ToString() -or
         $receipt['binding']['subscriptionId'] -ine $SubscriptionId.ToString() -or
         -not [guid]::TryParse([string]$receipt['ownershipId'], [ref]$owner) -or $owner -eq [guid]::Empty -or
         $tags['maester-ownership-id'] -cne $receipt['ownershipId']) {

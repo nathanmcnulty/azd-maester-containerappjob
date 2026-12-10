@@ -69,22 +69,31 @@ jobs:
           --mount type=bind,source="${{ github.workspace }}/scripts/Test-ContainerRuntime.ps1",target=/tmp/Test-ContainerRuntime.ps1,readonly
           maester-runtime:validation pwsh -NoLogo -NoProfile -File /tmp/Test-ContainerRuntime.ps1
 
-      - name: Qualify actual Maester 2.3.0 results and strict gates offline
+      - name: Qualify actual Maester 3.0.0 results and strict evidence gate offline
         run: >-
           docker run --rm --network none --env POWERSHELL_TELEMETRY_OPTOUT=1 --env DOTNET_CLI_TELEMETRY_OPTOUT=1
           --mount type=bind,source="${{ github.workspace }}",target=/repo,readonly
-          maester-runtime:validation pwsh -NoLogo -NoProfile -File /repo/tests/Invoke-Maester230Compatibility.ps1
-
-      - name: Qualify the unchanged approved drift suite against Maester 2.3.0
-        run: >-
-          docker run --rm --network none --env POWERSHELL_TELEMETRY_OPTOUT=1 --env DOTNET_CLI_TELEMETRY_OPTOUT=1
-          --mount type=bind,source="${{ github.workspace }}",target=/repo,readonly
-          maester-runtime:validation pwsh -NoLogo -NoProfile -File /repo/tests/Invoke-Maester230DriftCompatibility.ps1
+          maester-runtime:validation pwsh -NoLogo -NoProfile -File /repo/tests/Invoke-Maester300EvidenceQualification.ps1 -UseInstalledModules
 
       - name: Verify the packaged ACR production invocation offline
         run: >-
           docker run --rm --network none --env POWERSHELL_TELEMETRY_OPTOUT=1 --env DOTNET_CLI_TELEMETRY_OPTOUT=1
           maester-runtime:validation /bin/sh /opt/maester/Start-MaesterContainerJob.sh acr -ValidateRuntimeOnly
+
+      - name: Verify Maester 3.0.0 promotion and 2.3.0 rollback under pinned PowerShell 7.6.6
+        run: >-
+          docker run --rm --network none --env POWERSHELL_TELEMETRY_OPTOUT=1 --env DOTNET_CLI_TELEMETRY_OPTOUT=1
+          --mount type=bind,source="${{ github.workspace }}",target=/repo,readonly
+          maester-runtime:validation pwsh -NoLogo -NoProfile -Command
+          'Import-Module Pester -RequiredVersion 6.2.0 -Force;
+          New-Item -ItemType Directory -Path /tmp/pester-results -Force | Out-Null;
+          $cfg = New-PesterConfiguration;
+          $cfg.Run.Path = "/repo/tests/Maester300Promotion.Tests.ps1";
+          $cfg.Run.Exit = $true;
+          $cfg.TestResult.Enabled = $true;
+          $cfg.TestResult.OutputPath = "/tmp/pester-results/testResults.xml";
+          $cfg.Output.Verbosity = "Detailed";
+          Invoke-Pester -Configuration $cfg'
 
   nonacr-runtime:
     runs-on: ubuntu-latest
