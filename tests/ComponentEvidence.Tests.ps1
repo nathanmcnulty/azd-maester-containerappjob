@@ -1,10 +1,10 @@
 Describe 'Canonical target guard provenance' {
   BeforeAll { $root = Split-Path $PSScriptRoot -Parent }
-  It 'pins the reviewed consent migration revision and exact vendored bytes' {
+  It 'pins the reviewed 3.1.2 source pilot and exact vendored bytes' {
     $lock = Get-Content (Join-Path $root 'azd-components.lock.json') -Raw | ConvertFrom-Json
     $component = $lock.components | Where-Object id -eq 'maester-azd-hooks'
-    $component.version | Should -BeExactly '3.1.1'
-    $component.sourceRevision | Should -BeExactly 'def75ea1d03636ebae234c5e0b9c0fda25f0f9bf'
+    $component.version | Should -BeExactly '3.1.2'
+    $component.sourceRevision | Should -BeExactly 'b0214dc85197983f67524a69aab8d225a56eadac'
     $component.files.Count | Should -Be 13
     foreach ($file in $component.files) {
       (Get-FileHash -LiteralPath (Join-Path $root $file.target) -Algorithm SHA256).Hash.ToLowerInvariant() | Should -BeExactly $file.sha256

@@ -21,9 +21,9 @@
     },
     {
       "id": "maester-azd-hooks",
-      "version": "3.1.1",
+      "version": "3.1.2",
       "sourceRepository": "https://github.com/nathanmcnulty/azd-reference",
-      "sourceRevision": "def75ea1d03636ebae234c5e0b9c0fda25f0f9bf",
+      "sourceRevision": "b0214dc85197983f67524a69aab8d225a56eadac",
       "files": [
         {
           "source": "components/powershell/maester-azd-hooks/Get-ManagedIdentityPrincipal.ps1",
@@ -83,7 +83,7 @@
         {
           "source": "components/powershell/maester-azd-hooks/Maester-InfrastructureOwnership.psm1",
           "target": "scripts/vendor/Azd.MaesterHooks/Maester-InfrastructureOwnership.psm1",
-          "sha256": "f2d316ded17073743bf1b09a162c692e267441de96071b18b67be32dbaa6774f"
+          "sha256": "936358d21b181815a8044a4273f395184d15c8e830804b032b898c5090fe3176"
         },
         {
           "source": "components/powershell/maester-azd-hooks/Invoke-MaesterDown.ps1",
