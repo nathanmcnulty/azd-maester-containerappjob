@@ -54,6 +54,13 @@ Describe 'Content-addressed keyless runtime publisher' {
     { Publish-MaesterRuntimeFiles @target } | Should -Throw '*keyless target*'
     Should -Invoke New-MaesterRuntimeStaging -ModuleName Maester-RuntimeFiles -Times 0 -Exactly
   }
+  It 'requires a JSON boolean false before staging: <Value>' -ForEach @(
+    @{ Value = 'false' }, @{ Value = 0 }, @{ Value = $null }, @{ Value = @(1) }
+  ) {
+    $global:RuntimeTest.Storage.allowSharedKeyAccess = $Value
+    { Publish-MaesterRuntimeFiles @target } | Should -Throw '*keyless target*'
+    Should -Invoke New-MaesterRuntimeStaging -ModuleName Maester-RuntimeFiles -Times 0 -Exactly
+  }
   It 'does not fall back after bounded role propagation retries' {
     Mock Invoke-MaesterBlobRequest -ModuleName Maester-RuntimeFiles { 403 }
     Mock Start-Sleep -ModuleName Maester-RuntimeFiles {}
