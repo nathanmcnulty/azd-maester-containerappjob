@@ -50,7 +50,32 @@ jobs:
           }
       - name: Exercise bootstrap failure boundaries
         shell: bash
-        run: python3 -m unittest discover -s tests -p 'test_*.py'
+        run: |
+          PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+          import sys
+          import unittest
+
+          required_modules = {
+              "test_keyless_launcher",
+              "test_nonacr_bootstrap",
+              "test_runtime_publisher_http",
+          }
+
+          def test_modules(suite):
+              for test in suite:
+                  if isinstance(test, unittest.TestSuite):
+                      yield from test_modules(test)
+                  else:
+                      yield type(test).__module__
+
+          suite = unittest.defaultTestLoader.discover("tests", pattern="test_*.py")
+          missing = sorted(required_modules.difference(test_modules(suite)))
+          if missing:
+              sys.exit("No tests discovered in required modules: " + ", ".join(missing))
+          result = unittest.TextTestRunner().run(suite)
+          if not result.wasSuccessful() or not result.testsRun or result.skipped or result.expectedFailures:
+              sys.exit("All discovered bootstrap and publisher tests must run and pass.")
+          PY
       - name: Parse PowerShell
         run: |
           $errors = @()
