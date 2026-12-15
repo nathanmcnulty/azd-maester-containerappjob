@@ -1,5 +1,5 @@
 # Container Apps Jobs use Linux x64; install the exact stable PowerShell release.
-FROM mcr.microsoft.com/dotnet/runtime-deps:10.0-noble@sha256:b1a0b1e8116082810ca5962a25a5fbbbc5c1254562305454f6747122dbf25545
+FROM mcr.microsoft.com/dotnet/runtime-deps:10.0-noble@sha256:4be5cb9e00f222e35856da225ce080202eb467b09269ec49445ee9cc5ed13a2c
 
 ENV POWERSHELL_TELEMETRY_OPTOUT=1 DOTNET_CLI_TELEMETRY_OPTOUT=1
 
