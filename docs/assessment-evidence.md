@@ -8,7 +8,11 @@ structured evidence before publishing the HTML to Blob or the optional Web App.
 ## Bounded qualification contract
 
 The locked Maester 2.3.0 `Invoke-Maester -PassThru` result is captured without
-printing its tenant data or test details. Pester 6.2.0 separately writes JUnit XML
+printing its tenant data or test details. The ordinary runner rejects an
+`ErrorRecord` emitted by `Invoke-Maester`, including a nonterminating error
+accompanied by otherwise valid results. It emits the fixed
+`assessment.errorStream` reason before report publication or receipt creation.
+Pester 6.2.0 separately writes JUnit XML
 under the fresh, runner-owned temporary output directory. Exactly one converted
 Maester result is required. Its six outcome counts must reconcile with its test
 rows and total, and `ErrorCount` must be zero. The JUnit root `testsuites.errors`
