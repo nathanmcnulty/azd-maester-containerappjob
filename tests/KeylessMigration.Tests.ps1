@@ -12,7 +12,7 @@ Describe 'Read-only keyless migration guard' {
       $script:job = "$group/providers/Microsoft.App/jobs/job"
       $script:environment = "$group/providers/Microsoft.App/managedEnvironments/env"
       $script:principal = '33333333-3333-4333-8333-333333333333'
-      $script:state = @{ missing = $false; sharedKey = $false; volume = $false; registration = $false; broadRole = $false; roleId = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'; roleScope = $script:account; rolesMissing = $false; wrongGroup = $false }
+      $script:state = @{ missing = $false; sharedKey = $false; omitSharedKey = $false; volume = $false; registration = $false; broadRole = $false; roleId = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'; roleScope = $script:account; rolesMissing = $false; wrongGroup = $false }
       Mock Get-MaesterDeploymentValues { @{ AZURE_TENANT_ID = $script:tenant } }
       Mock Get-AzCliSubscriptionContext { @{ id = $script:sub; tenantId = $script:tenant } }
       Mock Invoke-MaesterMigrationRead {
@@ -24,7 +24,11 @@ Describe 'Read-only keyless migration guard' {
         if ($Path -eq "$script:group/resources?api-version=2021-04-01") {
           return @{ value = @(@{ id = $script:account; type = 'Microsoft.Storage/storageAccounts' }, @{ id = $script:job; type = 'Microsoft.App/jobs' }, @{ id = $script:environment; type = 'Microsoft.App/managedEnvironments' }) }
         }
-        if ($Path -eq "${script:account}?api-version=2023-05-01") { return @{ id = $script:account; properties = @{ allowSharedKeyAccess = $state.sharedKey } } }
+        if ($Path -eq "${script:account}?api-version=2023-05-01") {
+          $properties = @{ provisioningState = 'Succeeded'; allowSharedKeyAccess = $state.sharedKey }
+          if ($state.omitSharedKey) { $properties.Remove('allowSharedKeyAccess') }
+          return @{ id = $script:account; properties = $properties }
+        }
         if ($Path -eq "${script:job}?api-version=2024-03-01") { return @{ id = $script:job; identity = @{ principalId = $script:principal }; properties = @{ template = @{ volumes = @(if ($state.volume) { @(@{ name = 'scripts'; storageType = 'AzureFile' }) } else { @() }) } } } }
         if ($Path -eq "$script:environment/storages?api-version=2024-03-01") { return @{ value = @(if ($state.registration) { @(@{ id = "$script:environment/storages/scriptstorage"; name = 'scriptstorage'; properties = @{ azureFile = @{ accountName = 'test' } } }) } else { @() }) } }
         if ($Path -like '*/providers/Microsoft.Authorization/roleAssignments?*') {
@@ -47,6 +51,20 @@ Describe 'Read-only keyless migration guard' {
     InModuleScope Maester-KeylessMigration -Parameters @{ Field = $Field } {
       $state[$Field] = $true
       { Assert-MaesterKeylessProvisioning @parameters } | Should -Throw '*receipt-aware*'
+    }
+  }
+  It 'rejects inventory with the Shared Key setting absent' {
+    InModuleScope Maester-KeylessMigration {
+      $state.omitSharedKey = $true
+      { Assert-MaesterKeylessProvisioning @parameters } | Should -Throw '*Shared Key*'
+    }
+  }
+  It 'requires a JSON boolean false in storage inventory: <Value>' -ForEach @(
+    @{ Value = 'false' }, @{ Value = 0 }, @{ Value = $null }, @{ Value = @(1) }
+  ) {
+    InModuleScope Maester-KeylessMigration -Parameters @{ Value = $Value } {
+      $state.sharedKey = $Value
+      { Assert-MaesterKeylessProvisioning @parameters } | Should -Throw '*Shared Key*'
     }
   }
   It 'blocks inherited Blob Data Owner without pretending Reader restricts it' {
