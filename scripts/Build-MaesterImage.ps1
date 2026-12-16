@@ -136,7 +136,7 @@ $null = Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $
   --resource-group $resolvedResourceGroupName `
   --subscription $SubscriptionId `
   --image "maester:${ImageTag}" `
-  --file "$projectRoot\Dockerfile" `
+  --file (Join-Path $projectRoot 'Dockerfile') `
   $projectRoot
 if ($LASTEXITCODE -ne 0) {
   throw "ACR build failed for image 'maester:${ImageTag}'."

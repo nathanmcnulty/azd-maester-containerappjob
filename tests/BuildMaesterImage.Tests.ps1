@@ -14,6 +14,7 @@ Describe 'Maester ACR image target' {
       '{"id":"/subscriptions/11111111-1111-1111-1111-111111111111","subscriptionId":"11111111-1111-1111-1111-111111111111","tenantId":"22222222-2222-2222-2222-222222222222","displayName":"Selected","state":"Enabled"}'
     }
     $global:maesterBuildCalls = 0
+    $global:maesterBuildDockerfile = $null
     $global:maesterDigest = 'sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
     $global:maesterAcrListResponse = '[{"name":"crmaestertest","loginServer":"crmaestertest.azurecr.io","tags":{"environment":"verylongenvironment","managedBy":"azd","workload":"maester","solution":"container-app-job"}}]'
     Mock az {
@@ -26,6 +27,10 @@ Describe 'Maester ACR image target' {
       }
       if ($args[0] -eq 'acr' -and $args[1] -eq 'build') {
         $global:maesterBuildCalls++
+        $fileIndex = [array]::IndexOf($args, '--file')
+        if ($fileIndex -ge 0 -and $fileIndex + 1 -lt $args.Count) {
+          $global:maesterBuildDockerfile = $args[$fileIndex + 1]
+        }
         return
       }
       if ($args[0] -eq 'acr' -and $args[1] -eq 'manifest' -and $args[2] -eq 'show-metadata') {
@@ -36,7 +41,7 @@ Describe 'Maester ACR image target' {
   }
 
   AfterEach {
-    Remove-Variable -Name maesterBuildCalls -Scope Global -ErrorAction SilentlyContinue
+    Remove-Variable -Name maesterBuildCalls, maesterBuildDockerfile -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name maesterDigest -Scope Global -ErrorAction SilentlyContinue
     Remove-Variable -Name maesterAcrListResponse -Scope Global -ErrorAction SilentlyContinue
   }
@@ -68,6 +73,8 @@ Describe 'Maester ACR image target' {
       $Body -match 'crmaestertest.azurecr.io/maester@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
     }
     $global:maesterBuildCalls | Should -Be 1
+    [System.IO.File]::Exists($global:maesterBuildDockerfile) | Should -BeTrue
+    $global:maesterBuildDockerfile | Should -BeExactly (Join-Path (Split-Path -Parent $PSScriptRoot) 'Dockerfile')
   }
 
   It 'does not update the job if ACR cannot resolve a digest' {
