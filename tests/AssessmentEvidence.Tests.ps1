@@ -133,7 +133,7 @@ Describe 'Maester assessment integrity independently of compliance' {
 }
 Describe 'Execution-bound sanitized receipt validator' {
   BeforeEach {
-    $receipt = New-TestValidationReceipt $root
+    $receipt = New-TestValidationReceipt $root -MaesterVersion '2.3.0'
     $expected = @{ ExecutionName = 'execution-one'; ExpectedSource = ([hashtable]$receipt.Source).Clone(); ExpectedModules = $receipt.Runtime.Modules.Clone(); NotBefore = [datetimeoffset]::UtcNow.AddMinutes(-1); ExpectWebApp = $false }
   }
   It 'accepts a fresh exact-source receipt and policy findings' {

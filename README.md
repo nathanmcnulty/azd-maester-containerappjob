@@ -135,11 +135,13 @@ See [keyless delivery and migration gates](docs/keyless-runtime-migration.md). E
 
 ## Runtime behavior
 
-[Reviewed custom test packages](docs/custom-test-packages.md) can be explicitly selected in a digest-pinned ACR image. Ordinary runs use the locked built-in suite.
+> **Maester 3.0.0 compatibility boundary:** This branch pins **Maester `3.0.0`** in `runtime-packages.lock.json` (`56803C2BFE4091DD25F9A3E2BE5B946805DDC8794D08C24C9835B096EF663C10`). Inline mail (`MAIL_RECIPIENT`, `INCLUDE_MAIL_SEND=true`), custom test packages (`-EnableCustomTests`), and approved configuration drift (`-EnableApprovedDrift`) are **not supported on Maester 3.0.0** and fail closed before ARM provisioning, consent planning, image build, job validation, and runtime authentication (`scripts/Maester-RuntimeCompatibility.psm1`). Existing deployments that rely on any of those supported `2.3.0` features must **retain or roll back** the `Maester` entry in `runtime-packages.lock.json` to `2.3.0` (`95F720822D04271F5E15F4665BC017111DC72E17B97E5D0525CB4EC2FF5BD0B0`) rather than upgrading to `3.0.0`.
 
-Configuration drift is disabled by default in this host. The runner excludes the
+[Reviewed custom test packages](docs/custom-test-packages.md) can be explicitly selected in a digest-pinned ACR image on the **Maester `2.3.0`** retention lock. Ordinary runs use the locked built-in suite.
+
+Configuration drift is disabled by default in this host and is supported only on the **Maester `2.3.0`** retention lock. The runner excludes the
 locked Maester drift suite and clears `MAESTER_FOLDER_DRIFT` for ordinary runs,
-restoring its prior process value afterward even on failure. A manual operator
+restoring its prior process value afterward even on failure. On `2.3.0`, a manual operator
 can opt in with `-EnableApprovedDrift` and the complete explicit input/tenant/run
 binding arguments; the path uses private staging, exact drift/JUnit accounting,
 and staged-input cleanup before the existing private blob publication routes.
@@ -201,14 +203,16 @@ confirm the intended tenant and an Enabled subscription before mutations. See
 
 ### Assessment validation evidence
 
-The job validator now requires a fresh execution-bound structured receipt, not
+The job validator requires a fresh execution-bound structured receipt, not
 only Azure `Succeeded` or an HTML file. Policy failures remain valid findings;
-Maester errors, Pester discovery/setup errors and missing core execution fail
+Maester errors, Pester discovery/setup errors and missing core execution (`MT.1068` and `MT.1069`) fail
 validation. The caller needs already-authorized private Blob data access, and
-native qualification must use `-RequireNoMail` with mail disabled. Normal
-mail-enabled postprovision remains supported; inline mail delivery is explicitly
-unverified and outside the helper's validation scope. See the [receipt contract and native
-validation boundaries](docs/assessment-evidence.md).
+native qualification must use `-RequireNoMail` with mail disabled. Under the pinned **Maester `3.0.0`** lock,
+inline mail (`MAIL_RECIPIENT`, `INCLUDE_MAIL_SEND=true`) is unsupported and rejected before provision, consent,
+activation, validation, and runtime authentication. Normal mail-enabled postprovision remains supported only on
+the **Maester `2.3.0`** retention/rollback lock (`95F720822D04271F5E15F4665BC017111DC72E17B97E5D0525CB4EC2FF5BD0B0`),
+where inline mail delivery is explicitly unverified and outside the helper's validation scope. See the [receipt contract and native
+validation boundaries](docs/assessment-evidence.md) and [Maester 3.0.0 live promotion guide](docs/maester-300-live-promotion.md).
 
 ### Isolated runtime-only Azure smoke
 

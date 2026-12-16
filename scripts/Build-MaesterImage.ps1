@@ -45,6 +45,38 @@ if ([string]::IsNullOrWhiteSpace($TenantId)) { throw 'TenantId is required. Pass
 $azAccount = Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $TenantId
 $TenantId = $azAccount.tenantId
 
+# Reuse the shared exact target helpers so direct image builds verify the azd
+# environment, persisted feature settings, and target Container App Job with the
+# same target-selection contract as setup before starting ACR work.
+. (Join-Path $PSScriptRoot 'Resolve-DeploymentTargets.ps1')
+$deploymentValues = Get-MaesterDeploymentValues `
+  -EnvironmentName $EnvironmentName `
+  -SubscriptionId $SubscriptionId `
+  -ResourceGroupName $resolvedResourceGroupName
+if ($deploymentValues.Contains('AZURE_TENANT_ID') -and
+    -not [string]::IsNullOrWhiteSpace([string]$deploymentValues['AZURE_TENANT_ID']) -and
+    [string]$deploymentValues['AZURE_TENANT_ID'] -ine $TenantId) {
+  throw 'The requested azd environment tenant differs from the selected Azure tenant.'
+}
+$outputJobName = if ($deploymentValues.Contains('containerAppJobName')) { [string]$deploymentValues['containerAppJobName'] } else { '' }
+if (-not [string]::IsNullOrWhiteSpace($ContainerAppJobName) -and
+    -not [string]::IsNullOrWhiteSpace($outputJobName) -and
+    $ContainerAppJobName -ine $outputJobName) {
+  throw "Requested Container App Job '$ContainerAppJobName' differs from deployment output containerAppJobName '$outputJobName'."
+}
+$outputAcrName = if ($deploymentValues.Contains('acrName')) { [string]$deploymentValues['acrName'] } else { '' }
+if (-not [string]::IsNullOrWhiteSpace($AcrName) -and
+    -not [string]::IsNullOrWhiteSpace($outputAcrName) -and
+    $AcrName -ine $outputAcrName) {
+  throw "Requested Azure Container Registry '$AcrName' differs from deployment output acrName '$outputAcrName'."
+}
+if ([string]::IsNullOrWhiteSpace($AcrName) -and -not [string]::IsNullOrWhiteSpace($outputAcrName)) {
+  $AcrName = $outputAcrName
+}
+
+Import-Module (Join-Path $PSScriptRoot 'Maester-RuntimeCompatibility.psm1') -Force
+Assert-MaesterRuntimeCompatibility -ProjectRoot $projectRoot -Stage 'Build' -EnvironmentValues $deploymentValues
+
 # Discover ACR in the resource group
 $acrListJson = & az acr list --resource-group $resolvedResourceGroupName --query '[].{name:name,loginServer:loginServer,tags:tags}' -o json --subscription $SubscriptionId
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($acrListJson)) {
@@ -56,22 +88,32 @@ if ($acrList.Count -eq 0) {
   throw "No Azure Container Registry found in resource group '$resolvedResourceGroupName'. Ensure -IncludeACR was set during provisioning."
 }
 
-$matchingAcr = @()
-if ([string]::IsNullOrWhiteSpace($AcrName)) {
-  $matchingAcr = @($acrList | Where-Object {
-      $tags = if ($_.PSObject.Properties['tags']) { $_.tags } else { $null }
-      $tags -and $tags.PSObject.Properties['environment'] -and
-      $tags.PSObject.Properties['managedBy'] -and
-      $tags.PSObject.Properties['workload'] -and
-      $tags.PSObject.Properties['solution'] -and
-      $tags.environment -eq $EnvironmentName.ToLowerInvariant() -and
-      $tags.managedBy -eq 'azd' -and $tags.workload -eq 'maester' -and
-      $tags.solution -eq 'container-app-job'
-    })
-}
-else {
-  $matchingAcr = @($acrList | Where-Object { $_.name -eq $AcrName })
-}
+$ownedAcrs = @($acrList | Where-Object {
+    $tags = if ($_.PSObject.Properties['tags']) { $_.tags } else { $null }
+    if (-not $tags) { return $false }
+    $getTag = {
+      param($tagObj, [string]$key)
+      if ($tagObj -is [Collections.IDictionary]) {
+        foreach ($k in $tagObj.Keys) {
+          if ([string]::Equals([string]$k, $key, [StringComparison]::OrdinalIgnoreCase)) { return [string]$tagObj[$k] }
+        }
+        return $null
+      }
+      $prop = $tagObj.PSObject.Properties | Where-Object { [string]::Equals($_.Name, $key, [StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
+      if ($null -ne $prop) { return [string]$prop.Value }
+      return $null
+    }
+    [string]::Equals((& $getTag $tags 'environment'), $EnvironmentName, [StringComparison]::OrdinalIgnoreCase) -and
+    [string]::Equals((& $getTag $tags 'managedBy'), 'azd', [StringComparison]::OrdinalIgnoreCase) -and
+    [string]::Equals((& $getTag $tags 'workload'), 'maester', [StringComparison]::OrdinalIgnoreCase) -and
+    [string]::Equals((& $getTag $tags 'solution'), 'container-app-job', [StringComparison]::OrdinalIgnoreCase)
+  })
+$matchingAcr = @(if ([string]::IsNullOrWhiteSpace($AcrName)) {
+    $ownedAcrs
+  }
+  else {
+    $ownedAcrs | Where-Object { [string]::Equals([string]$_.name, $AcrName, [StringComparison]::OrdinalIgnoreCase) }
+  })
 if ($matchingAcr.Count -ne 1) {
   throw "Could not identify one Maester Azure Container Registry in resource group '$resolvedResourceGroupName'. Pass -AcrName from the deployment output."
 }
@@ -81,48 +123,35 @@ $acrName = $acr.name
 $acrLoginServer = $acr.loginServer
 $imageFqdn = "${acrLoginServer}/maester:${ImageTag}"
 
-# Resolve the deployed job before starting an image build. Bicep includes a
-# resource-group-derived suffix in its name, so it cannot be reconstructed here.
+# Resolve the deployed job through the shared exact target helper before starting
+# an image build. This verifies deployment outputs, exact ARM scope, tags, and identity.
 $armToken = az account get-access-token --subscription $SubscriptionId --resource https://management.azure.com/ --query accessToken -o tsv
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($armToken)) {
   throw "Failed to acquire an Azure management token for subscription '$SubscriptionId'."
 }
 $armHeaders = @{ Authorization = "Bearer $armToken" }
-$jobsBasePath = "/subscriptions/$SubscriptionId/resourceGroups/$resolvedResourceGroupName/providers/Microsoft.App/jobs"
-if ([string]::IsNullOrWhiteSpace($ContainerAppJobName)) {
-  $jobsPayload = Invoke-RestMethod -Method GET -Uri "https://management.azure.com${jobsBasePath}?api-version=2024-03-01" -Headers $armHeaders
-  if ($jobsPayload.PSObject.Properties['nextLink'] -and $jobsPayload.nextLink) {
-    throw "Container App Job list is incomplete in resource group '$resolvedResourceGroupName'. Pass -ContainerAppJobName."
+$jobPayload = Resolve-MaesterMainDeploymentTarget `
+  -EnvironmentValues $deploymentValues `
+  -NameOutput 'containerAppJobName' `
+  -PrincipalOutput 'containerAppJobPrincipalId' `
+  -ProviderType 'Microsoft.App/jobs' `
+  -ApiVersion '2024-03-01' `
+  -SubscriptionId $SubscriptionId `
+  -ResourceGroupName $resolvedResourceGroupName `
+  -EnvironmentName $EnvironmentName `
+  -SolutionName 'container-app-job' `
+  -GetResource {
+    param($path)
+    Invoke-RestMethod -Method GET -Uri "https://management.azure.com$path" -Headers $armHeaders
   }
-  $jobs = @($jobsPayload.value)
-  $matchingJobs = @($jobs | Where-Object {
-      $tags = if ($_.PSObject.Properties['tags']) { $_.tags } else { $null }
-      $tags -and $tags.PSObject.Properties['environment'] -and
-      $tags.PSObject.Properties['managedBy'] -and
-      $tags.PSObject.Properties['workload'] -and
-      $tags.environment -eq $EnvironmentName.ToLower() -and
-      $tags.managedBy -eq 'azd' -and $tags.workload -eq 'maester'
-    })
-  if ($matchingJobs.Count -eq 1) {
-    $ContainerAppJobName = $matchingJobs[0].name
-  }
-  else {
-    throw "Could not identify one Maester Container App Job in resource group '$resolvedResourceGroupName'. Pass -ContainerAppJobName."
-  }
-}
-if ($ContainerAppJobName -notmatch '^[a-zA-Z0-9][a-zA-Z0-9-]*$') {
-  throw "Invalid Container App Job name '$ContainerAppJobName'."
-}
-$jobPath = "${jobsBasePath}/${ContainerAppJobName}?api-version=2024-03-01"
-try {
-  $jobPayload = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$jobPath" -Headers $armHeaders
-}
-catch {
-  throw "Failed to read Container App Job '$ContainerAppJobName': $($_.Exception.Message)"
-}
-if (-not $jobPayload -or -not $jobPayload.properties.template.containers) {
+$ContainerAppJobName = [string]$jobPayload.name
+$jobPath = "/subscriptions/$SubscriptionId/resourceGroups/$resolvedResourceGroupName/providers/Microsoft.App/jobs/${ContainerAppJobName}?api-version=2024-03-01"
+if (-not $jobPayload.properties -or -not $jobPayload.properties.template -or -not $jobPayload.properties.template.containers) {
   throw "Container App Job '$ContainerAppJobName' has no container template."
 }
+
+Assert-MaesterRuntimeCompatibility -ProjectRoot $projectRoot -Stage 'Build' `
+  -EnvironmentValues $deploymentValues -TargetJob $jobPayload
 
 Write-Host "Building and pushing Maester image to ACR '$acrName'..."
 Write-Host "Image: $imageFqdn"
