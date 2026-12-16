@@ -66,7 +66,8 @@ function Assert-MaesterKeylessProvisioning {
       'Microsoft.Storage/storageAccounts' {
         $account = Invoke-MaesterMigrationRead @context -Path "${id}?api-version=2023-05-01"
         if ($account['id'] -ine $id -or -not $account['properties']) { throw 'Incomplete storage migration inventory.' }
-        if ($account['properties']['allowSharedKeyAccess'] -ne $false) { $blockers.Add("Shared Key remains enabled: $id") }
+        $sharedKeyAccess = $account['properties']['allowSharedKeyAccess']
+        if ($sharedKeyAccess -isnot [bool] -or $sharedKeyAccess) { $blockers.Add("Shared Key is not explicitly disabled: $id") }
         $accounts.Add($account)
       }
     }
