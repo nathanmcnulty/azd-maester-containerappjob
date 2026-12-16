@@ -159,7 +159,9 @@ function Publish-MaesterRuntimeFiles {
   $storageJson = & az storage account show --subscription $SubscriptionId --resource-group $ResourceGroupName --name $StorageAccountName --output json 2>$null
   if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($storageJson)) { throw 'Unable to verify the selected storage account.' }
   try { $storage = $storageJson | ConvertFrom-Json -AsHashtable } catch { throw 'Invalid storage account ARM metadata.' }
-  if ($storage.id -ine $storageId -or $storage.name -ine $StorageAccountName -or $storage.type -ine 'Microsoft.Storage/storageAccounts' -or $storage.resourceGroup -ine $ResourceGroupName -or $storage.allowSharedKeyAccess -ne $false) { throw 'Storage identity or Shared Key policy does not match the approved keyless target.' }
+  $sharedKeyAccess = $storage['allowSharedKeyAccess']
+  if ($storage.id -ine $storageId -or $storage.name -ine $StorageAccountName -or $storage.type -ine 'Microsoft.Storage/storageAccounts' -or $storage.resourceGroup -ine $ResourceGroupName -or
+      $sharedKeyAccess -isnot [bool] -or $sharedKeyAccess) { throw 'Storage identity or Shared Key policy does not match the approved keyless target.' }
   $staging = New-MaesterRuntimeStaging -ProjectRoot $ProjectRoot -PackageDirectory $PackageDirectory -PowerShellArchive $PowerShellArchive
   try {
     $bundle = New-MaesterRuntimeBundle -Staging $staging

@@ -67,6 +67,7 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
       if ($global:ReceiptRunner.Mode -ne 'no-report') { Set-Content $report '<html>private fixture</html>' }
       $errors = if ($global:ReceiptRunner.Mode -eq 'engine-error') { 1 } else { 0 }
       Set-Content $PesterConfiguration.TestResult.OutputPath.Value "<testsuites tests=`"5`" errors=`"$errors`" failures=`"1`" disabled=`"3`" />"
+      if ($global:ReceiptRunner.Mode -eq 'error-stream') { Write-Error 'synthetic upstream detail' -ErrorAction Continue }
       $r
     }
     Mock Invoke-RestMethod {
@@ -136,6 +137,21 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     $global:ReceiptRunner.Mode = $_
     { & (Join-Path $staged 'Invoke-MaesterContainerJob.ps1') } | Should -Throw '*assessment.*'
     $global:ReceiptRunner.Uploads.Count | Should -Be 0
+  }
+  It 'rejects a nonterminating assessment error even when the evidence is otherwise valid' {
+    $global:ReceiptRunner.Mode = 'error-stream'
+    $observed = [Collections.Generic.List[object]]::new()
+    $failure = $null
+    try {
+      & (Join-Path $staged 'Invoke-MaesterContainerJob.ps1') *>&1 | ForEach-Object { $observed.Add($_) }
+    } catch {
+      $failure = $_.Exception.Message
+    }
+    $receiptCount = [int]($null -ne $global:ReceiptRunner.Receipt)
+    "Writes=$($global:ReceiptRunner.Uploads.Count); Receipts=$receiptCount" | Should -BeExactly 'Writes=0; Receipts=0'
+    $failure | Should -BeExactly 'Invoke-Maester failed: assessment.errorStream'
+    [bool](($observed -join "`n") -match 'synthetic upstream detail|private fixture|offline-token|offline-tenant') | Should -BeFalse
+    Should -Invoke Invoke-Maester -Times 1 -Exactly
   }
   It 'records archive failure without claiming required publication succeeded' {
     $global:ReceiptRunner.Mode = 'archive-failure'
