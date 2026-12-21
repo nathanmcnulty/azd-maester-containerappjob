@@ -27,5 +27,6 @@ RUN $ErrorActionPreference = 'Stop'; & /tmp/Install-LockedModules.ps1 -LockPath 
 
 # ACR mode carries all executable runner content in the digest-pinned image.
 COPY scripts/Invoke-MaesterContainerJob.ps1 scripts/Maester.AssessmentEvidence.psm1 scripts/Maester.DriftInputs.psm1 scripts/Maester.DriftRun.psm1 scripts/Maester.CustomTests.psm1 scripts/Start-MaesterContainerJob.sh /opt/maester/
+COPY viewer/vendor/Azd.MaesterCaddyViewer/scripts/Maester.ViewerContent.psm1 viewer/vendor/Azd.MaesterCaddyViewer/scripts/Maester.ViewerProjection.psm1 /opt/viewer/vendor/Azd.MaesterCaddyViewer/scripts/
 COPY runtime-packages.lock.json /opt/maester/runtime-packages.lock.json
 CMD ["/bin/sh", "/opt/maester/Start-MaesterContainerJob.sh", "acr"]

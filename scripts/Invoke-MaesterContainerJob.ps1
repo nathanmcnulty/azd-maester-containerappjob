@@ -8,6 +8,9 @@
 param(
   [switch]$ValidateRuntimeOnly,
   [switch]$EnableMaester300Evidence,
+  [switch]$EnableCaddyViewerProjection,
+  [string]$CaddyViewerTenantId,
+  [string]$CaddyViewerEnvironment,
   [switch]$EnableCustomTests,
   [string]$CustomPackageRoot,
   [string]$CustomManifestSha256,
@@ -305,6 +308,21 @@ $WebAppResourceGroupName = $env:WEB_APP_RESOURCE_GROUP_NAME
 $ExportContainer = 'archive'
 $DashboardContainer = 'latest'
 
+if ($EnableCaddyViewerProjection) {
+  $viewerTenant = [guid]::Empty
+  if ($ValidateRuntimeOnly -or $EnableMaester300Evidence -or $EnableApprovedDrift -or $EnableCustomTests -or
+      $WebAppName -or $WebAppResourceGroupName -or $MailRecipient -or
+      $StorageAccountName -cnotmatch '\A[a-z0-9]{3,24}\z' -or
+      $CaddyViewerEnvironment -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z' -or
+      -not [guid]::TryParseExact($CaddyViewerTenantId, 'D', [ref]$viewerTenant) -or
+      $viewerTenant -eq [guid]::Empty -or $CaddyViewerTenantId -cne $viewerTenant.ToString('D')) {
+    throw 'viewer.invalidProjectionOptions'
+  }
+}
+elseif ($PSBoundParameters.ContainsKey('CaddyViewerTenantId') -or $PSBoundParameters.ContainsKey('CaddyViewerEnvironment')) {
+  throw 'viewer.explicitEnablementRequired'
+}
+
 Assert-ApprovedDriftCliOptions `
   -Enabled $EnableApprovedDrift `
   -BoundParameters $PSBoundParameters `
@@ -361,6 +379,16 @@ if ($ValidateRuntimeOnly) {
   return
 }
 
+if ($EnableCaddyViewerProjection) {
+  $viewerScripts = Join-Path (Split-Path $PSScriptRoot -Parent) 'viewer/vendor/Azd.MaesterCaddyViewer/scripts'
+  Import-Module (Join-Path $viewerScripts 'Maester.ViewerProjection.psm1') -Force -ErrorAction Stop
+  Import-Module (Join-Path $viewerScripts 'Maester.ViewerContent.psm1') -ErrorAction Stop
+  $viewerTemplate = Join-Path (Get-Module Maester).ModuleBase 'assets/ReportTemplate.html'
+  $viewerTemplateBytes = [IO.File]::ReadAllBytes($viewerTemplate)
+  Assert-MaesterViewerContentTemplate -TemplateBytes $viewerTemplateBytes -ErrorAction Stop
+  $viewerRunId = [guid]::NewGuid().ToString('D')
+}
+
 Import-Module (Join-Path $PSScriptRoot 'Maester.AssessmentEvidence.psm1') -Force -ErrorAction Stop
 $assessmentStartedAt = [datetimeoffset]::UtcNow
 $executionName = $env:CONTAINER_APP_JOB_EXECUTION_NAME
@@ -393,6 +421,13 @@ try {
   }
 }
 catch {
+}
+
+if ($EnableCaddyViewerProjection) {
+  $viewerAzureTenantId = (Get-AzContext -ErrorAction Stop).Tenant.Id
+  if ($viewerAzureTenantId -cne $CaddyViewerTenantId -or $tenantId -cne $CaddyViewerTenantId) {
+    throw 'viewer.projectionTenantMismatch'
+  }
 }
 
 if ($EnableMaester300Evidence) {
@@ -736,6 +771,21 @@ if ($EnableCustomTests) {
 }
 
 Write-Output "Maester run completed. Report generated successfully."
+
+if ($EnableCaddyViewerProjection) {
+  $viewerReport = Get-Item -LiteralPath $outputHtmlPath -ErrorAction Stop
+  if ($viewerReport -isnot [IO.FileInfo] -or $viewerReport.LinkType -or $viewerReport.Length -gt 20MB) {
+    throw 'viewer.projectionReportInvalid'
+  }
+  $viewerRawBytes = [IO.File]::ReadAllBytes($viewerReport.FullName)
+  $viewerQualified = ConvertTo-MaesterViewerReportProjection -ReportBytes $viewerRawBytes -TemplateBytes $viewerTemplateBytes -ErrorAction Stop
+  $viewerTokenProvider = { (Get-AzAccessToken -ResourceUrl 'https://storage.azure.com/' -AsSecureString -ErrorAction Stop).Token }
+  $viewerStore = New-MaesterAzureBlobProjectionStore -AccountName $StorageAccountName -ContainerName 'viewer-projection' -TokenProvider $viewerTokenProvider
+  $viewerPublication = Publish-MaesterViewerProjection -HtmlBytes $viewerQualified.HtmlBytes -TemplateBytes $viewerTemplateBytes `
+    -TenantId $CaddyViewerTenantId -Environment $CaddyViewerEnvironment -RunId $viewerRunId `
+    -RunStartedAtUtc $assessmentStartedAt -Store $viewerStore -ErrorAction Stop
+  Write-Output "Private Caddy projection result: $($viewerPublication.disposition)"
+}
 
 $reportSource = if ($EnableMaester300Evidence) { @{ SourceBytes = $verifiedReportBytes } } else { @{ SourcePath = $outputHtmlPath } }
 

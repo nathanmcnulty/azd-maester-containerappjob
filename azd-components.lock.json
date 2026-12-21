@@ -94,14 +94,19 @@
     },
     {
       "id": "maester-caddy-viewer",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "sourceRepository": "https://github.com/nathanmcnulty/azd-reference",
-      "sourceRevision": "9f9f883ff413b1450e9ef1f18a128f0ff9f983a9",
+      "sourceRevision": "32188027b6510f3dc36d8cb630583234cf0e4ea5",
       "files": [
         {
           "source": "components/viewer/maester-caddy-viewer/prototype-sources.json",
           "target": "viewer/vendor/Azd.MaesterCaddyViewer/prototype-sources.json",
           "sha256": "1b7dcf77d5d54d03ae2ae061478ecbd0dbc8eadb2e75da116a2f628f95dc6c4b"
+        },
+        {
+          "source": "components/viewer/maester-caddy-viewer/content-policy-sources.json",
+          "target": "viewer/vendor/Azd.MaesterCaddyViewer/content-policy-sources.json",
+          "sha256": "4f942ffeda3aaddaecb4e73d3e1e66ff9dea97e59fe3f779ff6aaad9fb41128a"
         },
         {
           "source": "components/viewer/maester-caddy-viewer/infra/modules/maester-viewer-auth.bicep",
@@ -116,7 +121,7 @@
         {
           "source": "components/viewer/maester-caddy-viewer/scripts/Maester.ViewerContent.psm1",
           "target": "viewer/vendor/Azd.MaesterCaddyViewer/scripts/Maester.ViewerContent.psm1",
-          "sha256": "de70ebade3b7843bf2b2fba78288f848554ee1ee10248afcc412c892d6bc2200"
+          "sha256": "ce4eb9c5d95b190b03e6912beb50fffe1da7e20cbace8b535151dd15592a3713"
         },
         {
           "source": "components/viewer/maester-caddy-viewer/scripts/Maester.ViewerIdentity.psm1",
