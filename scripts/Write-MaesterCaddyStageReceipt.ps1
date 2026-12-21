@@ -41,13 +41,29 @@ function Read-ViewerArm {
     Invoke-RestMethod -Method Get -Uri "https://management.azure.com$Path" -Headers $armHeaders -MaximumRedirection 0
 }
 
+function Test-ViewerScalarEqual {
+    param($Actual, $Expected, [switch]$IgnoreCase)
+    if ($Expected -is [string]) {
+        if ($Actual -isnot [string]) { return $false }
+        $comparison = if ($IgnoreCase) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+        return [string]::Equals($Actual, $Expected, $comparison)
+    }
+    if ($Expected -is [bool]) { return ($Actual -is [bool] -and $Actual -eq $Expected) }
+    return (($Expected -is [int] -or $Expected -is [long]) -and
+        ($Actual -is [int] -or $Actual -is [long]) -and $Actual -eq $Expected)
+}
+
 function Assert-ViewerStageTarget {
     $subscription = Read-ViewerArm "${subscriptionPath}?api-version=2022-12-01"
-    if ($subscription.subscriptionId -ine $SubscriptionId.ToString() -or $subscription.tenantId -ine $TenantId.ToString() -or $subscription.state -cne 'Enabled') {
+    if (-not (Test-ViewerScalarEqual $subscription.subscriptionId $SubscriptionId.ToString() -IgnoreCase) -or
+        -not (Test-ViewerScalarEqual $subscription.tenantId $TenantId.ToString() -IgnoreCase) -or
+        -not (Test-ViewerScalarEqual $subscription.state 'Enabled')) {
         throw 'Azure subscription and tenant do not match an enabled target.'
     }
     $storage = Read-ViewerArm "${storagePath}?api-version=2023-05-01"
-    if ($storage.id -ine $storagePath -or $storage.properties.allowSharedKeyAccess -ne $false -or $storage.properties.allowBlobPublicAccess -ne $false) {
+    if (-not (Test-ViewerScalarEqual $storage.id $storagePath -IgnoreCase) -or
+        -not (Test-ViewerScalarEqual $storage.properties.allowSharedKeyAccess $false) -or
+        -not (Test-ViewerScalarEqual $storage.properties.allowBlobPublicAccess $false)) {
         throw 'Expected the exact private keyless storage account.'
     }
 }
@@ -55,7 +71,7 @@ function Assert-ViewerStageTarget {
 function Assert-ViewerDeploymentParameters {
     param($Parameters, [System.Collections.IDictionary]$Expected)
     foreach ($key in $Expected.Keys) {
-        if (-not $Parameters.PSObject.Properties[$key] -or $Parameters.$key.value -cne $Expected[$key]) {
+        if (-not $Parameters.PSObject.Properties[$key] -or -not (Test-ViewerScalarEqual $Parameters.$key.value $Expected[$key])) {
             throw "Viewer deployment parameters differ from the receipt binding: $key."
         }
     }
@@ -101,12 +117,14 @@ try {
             $storageToken = $null
         }
         $status = [int]$response.StatusCode
-        if ($status -ne 201 -and ($status -ne 409 -or $response.Headers['x-ms-error-code'] -cne 'ContainerAlreadyExists')) {
+        $storageErrors = @($response.Headers['x-ms-error-code'])
+        $alreadyExists = $status -eq 409 -and $storageErrors.Count -eq 1 -and (Test-ViewerScalarEqual $storageErrors[0] 'ContainerAlreadyExists')
+        if ($status -ne 201 -and -not $alreadyExists) {
             throw "Projection creation did not return a confirmed result (HTTP $status). Inspect the exact target without replaying the write."
         }
         $container = Read-ViewerArm "${projectionPath}?api-version=2023-05-01"
-        if ($container.id -ine $projectionPath -or $container.properties.publicAccess -cne 'None' -or
-            ($status -eq 201 -and $container.properties.metadata.azdviewerstage -cne $owner)) {
+        if (-not (Test-ViewerScalarEqual $container.id $projectionPath -IgnoreCase) -or -not (Test-ViewerScalarEqual $container.properties.publicAccess 'None') -or
+            ($status -eq 201 -and -not (Test-ViewerScalarEqual $container.properties.metadata.azdviewerstage $owner))) {
             throw 'Projection container readback does not confirm the expected private target and ownership marker.'
         }
         Add-ViewerStageEvent ([ordered]@{
@@ -120,34 +138,45 @@ try {
     $reader = [IO.StreamReader]::new($receipt, [Text.Encoding]::UTF8, $true, 4096, $true)
     try { $events = @($reader.ReadToEnd().Split("`n", [StringSplitOptions]::RemoveEmptyEntries) | ConvertFrom-Json -AsHashtable) }
     finally { $reader.Dispose() }
-    if ($events.Count -ne 2 -or $events[0].kind -cne 'Binding' -or $events[1].kind -cne 'ProjectionContainer' -or
-        $events[0].tenantId -cne $TenantId.ToString() -or $events[0].storageId -ine $storagePath -or
-        $events[0].projectionId -ine $projectionPath -or $events[1].id -ine $projectionPath -or
-        $events[0].deploymentName -cnotmatch '\Amaester-viewer-[0-9a-f]{32}\z' -or
-        $events[0].marker -cne $events[0].deploymentName.Substring('maester-viewer-'.Length) -or
-        -not (($events[1].statusCode -eq 201 -and $events[1].ownership -ceq 'Created') -or
-              ($events[1].statusCode -eq 409 -and $events[1].ownership -ceq 'Adopted'))) {
+    if ($events.Count -ne 2 -or $events[0] -isnot [Collections.IDictionary] -or $events[1] -isnot [Collections.IDictionary]) {
+        throw 'Projection receipt is unresolved or belongs to a different target.'
+    }
+    $binding = $events[0]
+    $containerReceipt = $events[1]
+    $containerWasCreated = (Test-ViewerScalarEqual $containerReceipt.statusCode 201) -and (Test-ViewerScalarEqual $containerReceipt.ownership 'Created')
+    $containerWasAdopted = (Test-ViewerScalarEqual $containerReceipt.statusCode 409) -and (Test-ViewerScalarEqual $containerReceipt.ownership 'Adopted')
+    if (-not (Test-ViewerScalarEqual $binding.kind 'Binding') -or
+        -not (Test-ViewerScalarEqual $containerReceipt.kind 'ProjectionContainer') -or
+        -not (Test-ViewerScalarEqual $binding.subscriptionId $SubscriptionId.ToString()) -or
+        -not (Test-ViewerScalarEqual $binding.tenantId $TenantId.ToString()) -or
+        -not (Test-ViewerScalarEqual $binding.storageId $storagePath -IgnoreCase) -or
+        -not (Test-ViewerScalarEqual $binding.projectionId $projectionPath -IgnoreCase) -or
+        -not (Test-ViewerScalarEqual $containerReceipt.id $projectionPath -IgnoreCase) -or
+        $binding.deploymentName -isnot [string] -or $binding.deploymentName -cnotmatch '\Amaester-viewer-[0-9a-f]{32}\z' -or
+        -not (Test-ViewerScalarEqual $binding.marker $binding.deploymentName.Substring('maester-viewer-'.Length)) -or
+        $binding.parameters -isnot [Collections.IDictionary] -or -not ($containerWasCreated -or $containerWasAdopted)) {
         throw 'Projection receipt is unresolved or belongs to a different target.'
     }
     foreach ($key in $intendedParameters.Keys) {
-        if ($events[0].parameters[$key] -cne $intendedParameters[$key]) {
+        if (-not (Test-ViewerScalarEqual $binding.parameters[$key] $intendedParameters[$key])) {
             throw "Record inputs differ from the initial viewer receipt binding: $key."
         }
     }
     $container = Read-ViewerArm "${projectionPath}?api-version=2023-05-01"
-    if ($container.id -ine $projectionPath -or $container.properties.publicAccess -cne 'None' -or
-        ($events[1].ownership -ceq 'Created' -and $container.properties.metadata.azdviewerstage -cne $events[0].marker)) {
+    if (-not (Test-ViewerScalarEqual $container.id $projectionPath -IgnoreCase) -or
+        -not (Test-ViewerScalarEqual $container.properties.publicAccess 'None') -or
+        ($containerWasCreated -and -not (Test-ViewerScalarEqual $container.properties.metadata.azdviewerstage $binding.marker))) {
         throw 'The private projection container no longer matches its receipt.'
     }
-    $deploymentPath = "$groupPath/providers/Microsoft.Resources/deployments/$($events[0].deploymentName)"
+    $deploymentPath = "$groupPath/providers/Microsoft.Resources/deployments/$($binding.deploymentName)"
     $deployment = Read-ViewerArm "${deploymentPath}?api-version=2025-04-01"
-    if ($deployment.id -ine $deploymentPath -or $deployment.properties.provisioningState -cne 'Succeeded') {
+    if (-not (Test-ViewerScalarEqual $deployment.id $deploymentPath -IgnoreCase) -or -not (Test-ViewerScalarEqual $deployment.properties.provisioningState 'Succeeded')) {
         throw 'The exact private foundation deployment has not succeeded.'
     }
     Assert-ViewerDeploymentParameters -Parameters $deployment.properties.parameters -Expected $intendedParameters
     $outputs = $deployment.properties.outputs
     $nestedName = $outputs.viewerDeploymentName.value
-    if ($outputs.projectionContainerId.value -ine $projectionPath -or $nestedName -cnotmatch '\Amaester-private-viewer-[0-9a-z]+\z') {
+    if (-not (Test-ViewerScalarEqual $outputs.projectionContainerId.value $projectionPath -IgnoreCase) -or $nestedName -isnot [string] -or $nestedName -cnotmatch '\Amaester-private-viewer-[0-9a-z]+\z') {
         throw 'Deployment readback does not match the selected projection foundation.'
     }
     $ids = [ordered]@{
@@ -164,28 +193,28 @@ try {
     }
     if (@($ids.Values | Sort-Object -Unique).Count -ne $ids.Count) { throw 'Deployment returned duplicate resource IDs.' }
     foreach ($name in $ids.Keys) {
-        if ($ids[$name] -notmatch ('\A' + [regex]::Escape($expectedPrefixes[$name]) + '[a-z0-9-]+\z')) {
+        if ($ids[$name] -isnot [string] -or $ids[$name] -notmatch ('\A' + [regex]::Escape($expectedPrefixes[$name]) + '[a-z0-9-]+\z')) {
             throw 'Deployment returned a resource outside the selected stage.'
         }
     }
     $nestedPath = "$groupPath/providers/Microsoft.Resources/deployments/$nestedName"
     $parentOperations = Read-ViewerArm "$deploymentPath/operations?api-version=2025-04-01"
     $linkedOperation = @($parentOperations.value.properties | Where-Object {
-        $_.PSObject.Properties['targetResource'] -and $_.targetResource.id -ieq $nestedPath -and
-        $_.targetResource.resourceType -ieq 'Microsoft.Resources/deployments' -and $_.provisioningState -ceq 'Succeeded'
+        $_.PSObject.Properties['targetResource'] -and (Test-ViewerScalarEqual $_.targetResource.id $nestedPath -IgnoreCase) -and
+        (Test-ViewerScalarEqual $_.targetResource.resourceType 'Microsoft.Resources/deployments' -IgnoreCase) -and (Test-ViewerScalarEqual $_.provisioningState 'Succeeded')
     })
     if ($linkedOperation.Count -ne 1) { throw 'Could not link the private viewer deployment to a succeeded parent operation.' }
 
     $child = Read-ViewerArm "${nestedPath}?api-version=2025-04-01"
-    if ($child.id -ine $nestedPath -or $child.properties.provisioningState -cne 'Succeeded' -or
-        $child.properties.outputs.viewerAppResourceId.value -ine $ids.ViewerApp -or
-        $child.properties.outputs.viewerIdentityResourceId.value -ine $ids.ViewerIdentity -or
-        $child.properties.outputs.projectionContainerResourceId.value -ine $projectionPath) {
+    if (-not (Test-ViewerScalarEqual $child.id $nestedPath -IgnoreCase) -or -not (Test-ViewerScalarEqual $child.properties.provisioningState 'Succeeded') -or
+        -not (Test-ViewerScalarEqual $child.properties.outputs.viewerAppResourceId.value $ids.ViewerApp -IgnoreCase) -or
+        -not (Test-ViewerScalarEqual $child.properties.outputs.viewerIdentityResourceId.value $ids.ViewerIdentity -IgnoreCase) -or
+        -not (Test-ViewerScalarEqual $child.properties.outputs.projectionContainerResourceId.value $projectionPath -IgnoreCase)) {
         throw 'Private viewer child deployment differs from the parent receipt outputs.'
     }
     $publisher = Read-ViewerArm "${jobPath}?api-version=2024-03-01"
-    if ($publisher.id -ine $jobPath -or $publisher.identity.type -cne 'SystemAssigned' -or
-        $publisher.identity.principalId -ine $ExpectedPublisherPrincipalId.ToString() -or $publisher.identity.tenantId -ine $TenantId.ToString()) {
+    if (-not (Test-ViewerScalarEqual $publisher.id $jobPath -IgnoreCase) -or -not (Test-ViewerScalarEqual $publisher.identity.type 'SystemAssigned') -or
+        -not (Test-ViewerScalarEqual $publisher.identity.principalId $ExpectedPublisherPrincipalId.ToString() -IgnoreCase) -or -not (Test-ViewerScalarEqual $publisher.identity.tenantId $TenantId.ToString() -IgnoreCase)) {
         throw 'The exact publisher job identity no longer matches the receipt.'
     }
     $childParameters = [ordered]@{
@@ -201,9 +230,9 @@ try {
     }
     $observed = @($operationSets.value.properties | Where-Object { $_.PSObject.Properties['targetResource'] -and $_.targetResource })
     $resources = foreach ($name in $ids.Keys) {
-        $operations = @($observed | Where-Object { $_.targetResource.id -ieq $ids[$name] })
+        $operations = @($observed | Where-Object { (Test-ViewerScalarEqual $_.targetResource.id $ids[$name] -IgnoreCase) })
         $created = @($operations | Where-Object {
-            $_.provisioningOperation -ceq 'Create' -and $_.provisioningState -ceq 'Succeeded' -and $_.statusCode -in @('Created', '201')
+            (Test-ViewerScalarEqual $_.provisioningOperation 'Create') -and (Test-ViewerScalarEqual $_.provisioningState 'Succeeded') -and ((Test-ViewerScalarEqual $_.statusCode 'Created') -or (Test-ViewerScalarEqual $_.statusCode '201'))
         })
         [ordered]@{
             kind = $name; id = $ids[$name]; ownership = if ($created.Count -eq 1) { 'Created' } else { 'Unproven' }

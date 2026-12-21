@@ -29,6 +29,7 @@ Describe 'Private viewer stage ownership receipt' {
     $global:MaesterViewerReceiptFixture.blobMarker = ''
     $global:MaesterViewerReceiptFixture.deploymentName = ''
     $global:MaesterViewerReceiptFixture.parentOverride = @{}
+    $global:MaesterViewerReceiptFixture.childOverride = @{}
     $global:MaesterViewerReceiptFixture.linkChild = $true
     Mock Import-Module {} -ParameterFilter { $Name -like '*Maester-SetupHelpers.psm1' }
     Mock Get-AzCliAccessToken { 'read-only-synthetic-fixture-token' }
@@ -77,6 +78,7 @@ Describe 'Private viewer stage ownership receipt' {
         $parameters.location = @{ value = 'eastus2' }
         $parameters.storageAccountResourceId = @{ value = $fixture.storage }
         $parameters.projectionContainerName = @{ value = 'viewer-projection' }
+        foreach ($key in $fixture.childOverride.Keys) { $parameters[$key] = @{ value = $fixture.childOverride[$key] } }
         return [pscustomobject]@{ id = $path; properties = @{
           provisioningState = 'Succeeded'; parameters = [pscustomobject]$parameters
           outputs = @{ viewerAppResourceId = @{ value = $app }; viewerIdentityResourceId = @{ value = $identity }
@@ -162,6 +164,45 @@ Describe 'Private viewer stage ownership receipt' {
     $events[0].marker = 'different-marker'
     $events | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 8 } | Set-Content $params.ReceiptPath
     { & $entry -Phase Record @params } | Should -Throw '*receipt is unresolved*'
+    @(Get-Content $params.ReceiptPath).Count | Should -Be 2
+  }
+
+  It 'rejects non-scalar or wrongly typed ARM parameters at either deployment level' {
+    $fixture = $global:MaesterViewerReceiptFixture
+    $params = $fixture.viewerStageParameters
+    $stage = & $entry -Phase Initialize @params
+    $fixture.deploymentName = $stage.DeploymentName
+    foreach ($level in 'parentOverride', 'childOverride') {
+      $fixture[$level] = @{ workerImage = @() }
+      { & $entry -Phase Record @params } | Should -Throw '*differ from the receipt binding: workerImage*'
+      $fixture[$level] = @{ environmentName = @($params.EnvironmentName) }
+      { & $entry -Phase Record @params } | Should -Throw '*differ from the receipt binding: environmentName*'
+      $fixture[$level] = @{ replicaFloor = '1' }
+      { & $entry -Phase Record @params } | Should -Throw '*differ from the receipt binding: replicaFloor*'
+      $fixture[$level] = @{}
+    }
+    @(Get-Content $params.ReceiptPath).Count | Should -Be 2
+  }
+
+  It 'rejects non-scalar or wrongly typed values in the stored receipt' {
+    $fixture = $global:MaesterViewerReceiptFixture
+    $params = $fixture.viewerStageParameters
+    $stage = & $entry -Phase Initialize @params
+    $fixture.deploymentName = $stage.DeploymentName
+    $events = @(Get-Content $params.ReceiptPath | ConvertFrom-Json -AsHashtable)
+    foreach ($status in @(@(201, 409), @(), '201')) {
+      $events[1].statusCode = $status
+      $events | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 8 } | Set-Content $params.ReceiptPath
+      { & $entry -Phase Record @params } | Should -Throw '*receipt is unresolved*'
+    }
+    $events[1].statusCode = 201
+    $events[0].parameters.workerImage = @()
+    $events | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 8 } | Set-Content $params.ReceiptPath
+    { & $entry -Phase Record @params } | Should -Throw '*initial viewer receipt binding: workerImage*'
+    $events[0].parameters.workerImage = $params.WorkerImage
+    $events[0].parameters.replicaFloor = '1'
+    $events | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 8 } | Set-Content $params.ReceiptPath
+    { & $entry -Phase Record @params } | Should -Throw '*initial viewer receipt binding: replicaFloor*'
     @(Get-Content $params.ReceiptPath).Count | Should -Be 2
   }
 
