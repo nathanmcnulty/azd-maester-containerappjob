@@ -10,6 +10,18 @@ case "$#:${1:-}" in
   2:-ValidateRuntimeOnly)
     [ "$2" = '-EnableMaester300Evidence' ] || exit 2
     ;;
+  5:-EnableCaddyViewerProjection)
+    [ "$mode" = acr ] && [ "$2" = '-CaddyViewerTenantId' ] && [ "$4" = '-CaddyViewerEnvironment' ] || exit 2
+    hex='[0-9a-f]'
+    hex4=$hex$hex$hex$hex
+    case "$3" in
+      00000000-0000-0000-0000-000000000000) exit 2 ;;
+      $hex4$hex4-$hex4-$hex4-$hex4-$hex4$hex4$hex4) ;;
+      *) exit 2 ;;
+    esac
+    [ "${#5}" -le 64 ] || exit 2
+    case "$5" in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*) exit 2 ;; esac
+    ;;
   2:-EnableCustomTests)
     [ "$mode" = acr ] && [ "${#2}" -eq 64 ] || exit 2
     case "$2" in *[!0-9a-f]*) exit 2 ;; esac

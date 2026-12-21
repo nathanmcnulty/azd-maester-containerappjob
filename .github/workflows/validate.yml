@@ -129,6 +129,25 @@ jobs:
           docker run --rm --network none --env POWERSHELL_TELEMETRY_OPTOUT=1 --env DOTNET_CLI_TELEMETRY_OPTOUT=1
           maester-runtime:validation /bin/sh /opt/maester/Start-MaesterContainerJob.sh acr -ValidateRuntimeOnly
 
+      - name: Exercise Caddy opt-in through the packaged launcher
+        shell: bash
+        run: sh ./viewer/tests/Test-ViewerImageLauncher.sh maester-runtime:validation
+
+      - name: Build and inspect the paired Caddy workers
+        shell: bash
+        run: |
+          set -euo pipefail
+          context=viewer/vendor/Azd.MaesterCaddyViewer
+          template=/opt/maester-viewer/assets/ReportTemplate.html
+          docker build --platform linux/amd64 --file "$context/viewer/Dockerfile" --target worker \
+            --tag maester-viewer-worker:default "$context"
+          docker run --rm --network none --entrypoint /usr/bin/sha256sum maester-viewer-worker:default "$template" \
+            | grep -Fx "a7b8dae3d5932c3096fa98709aaab9e9c1ebbfb83b5519e524b734ec751e3416  $template"
+          docker build --platform linux/amd64 --file "$context/viewer/Dockerfile" --target worker \
+            --build-arg MAESTER_VERSION=2.3.0 --tag maester-viewer-worker:paired "$context"
+          docker run --rm --network none --entrypoint /usr/bin/sha256sum maester-viewer-worker:paired "$template" \
+            | grep -Fx "274843aa18e7e3a0637622820eb6c1109b7fa4ad89919abe76816325065eaf4f  $template"
+
   nonacr-runtime:
     runs-on: ubuntu-latest
     timeout-minutes: 25
