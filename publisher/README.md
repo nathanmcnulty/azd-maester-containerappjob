@@ -10,6 +10,17 @@ The six executable source files under `vendor/` are byte-identical to the [revie
 
 The bundle contains fixed sanitized HTML, configuration, and a fixed callback mapping the exact tenant's `Report.Reader` claim to `report_reader`. It denies missing, invalid, duplicate, cross-tenant and overage claims without calling Graph. The managed SWA platform must isolate the callback. Before any live adoption, approve a publisher identity/access model that can read only the intended projection input. Keep the deployment credential in the separate trusted publisher. [SWA custom authentication](https://learn.microsoft.com/en-us/azure/static-web-apps/authentication-custom)
 
+Use the local host entry point with an explicitly selected azd environment, tenant, subscription and resource group. The environment must store `INCLUDE_STATIC_WEB_APP=true`. An existing `WEB_APP_ENABLED=true` blocks SWA selection even when a proposed flag says otherwise. The entry point passes only the viewer flags and host binding to the local publisher and checks the approval file's separately supplied SHA-256 before writing. Supply a fresh output directory and run with PowerShell 7.6+ and Node 22.
+
+```powershell
+./publisher/Prepare-MaesterSwaArtifact.ps1 -EnvironmentName $environment -TenantId $tenantId `
+    -SubscriptionId $subscriptionId -ResourceGroupName $resourceGroup `
+    -ApprovalPath $approvalPath -ApprovalSha256 $approvedDigest `
+    -ProjectionPath $projectionPath -OutputDirectory $newOutputDirectory
+```
+
+The returned manifest digest identifies a staged local artifact. Review and authorize any provider deployment separately.
+
 ## Offline lifecycle evidence
 
 | Contract | Evidence required |

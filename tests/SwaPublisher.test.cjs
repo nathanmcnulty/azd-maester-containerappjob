@@ -190,3 +190,60 @@ test('cleanup is exact-site only and requires preserved adopted and shared inven
   const adopted = { ...current, ownership: 'adopted' };
   assert.throws(() => planChange({ ...approval, expected: adopted }, adopted), /rejected/);
 });
+
+test('the actual azd-bound preparation command writes only an approved local artifact', t => {
+  const { spawnSync } = require('node:child_process');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'caj-swa-entry-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { options } = fixture();
+  const approvalPath = path.join(root, 'approval.json');
+  const projectionPath = path.join(root, 'projection.json');
+  const outputPath = path.join(root, 'artifact');
+  const approvalBytes = jsonBytes(options.approval);
+  fs.writeFileSync(approvalPath, approvalBytes);
+  fs.writeFileSync(projectionPath, options.projectionBytes);
+  fs.writeFileSync(path.join(root, 'azd'), '#!/bin/sh\n[ "$1:$2" = "env:get-values" ] || exit 3\nprintf "%s\\n" "$CAJ_SWA_FIXTURE_VALUES"\n', { mode: 0o700 });
+
+  const script = path.resolve(__dirname, '../publisher/Prepare-MaesterSwaArtifact.ps1');
+  const selected = {
+    AZURE_ENV_NAME: host.environmentName,
+    AZURE_SUBSCRIPTION_ID: host.subscriptionId,
+    AZURE_TENANT_ID: host.tenantId,
+    AZURE_RESOURCE_GROUP: 'rg-fixture',
+    INCLUDE_STATIC_WEB_APP: 'true',
+  };
+  function run(values, approvalSha256 = sha256(approvalBytes)) {
+    return spawnSync('pwsh', ['-NoProfile', '-File', script,
+      '-EnvironmentName', host.environmentName, '-TenantId', host.tenantId, '-SubscriptionId', host.subscriptionId,
+      '-ResourceGroupName', 'rg-fixture', '-ApprovalPath', approvalPath, '-ApprovalSha256', approvalSha256,
+      '-ProjectionPath', projectionPath, '-OutputDirectory', outputPath], {
+      encoding: 'utf8',
+      env: { ...process.env, AZURE_ENV_NAME: host.environmentName, PATH: root + path.delimiter + process.env.PATH,
+        CAJ_SWA_FIXTURE_VALUES: JSON.stringify(values) },
+    });
+  }
+
+  for (const [values, digest] of [
+    [{ ...selected, INCLUDE_STATIC_WEB_APP: 'false' }, undefined],
+    [{ ...selected, WEB_APP_ENABLED: 'true' }, undefined],
+    [{ ...selected, INCLUDE_CONTAINER_WEB_APP: 'true' }, undefined],
+    [{ ...selected, AZURE_TENANT_ID: id('9') }, undefined],
+    [selected, '0'.repeat(64)],
+  ]) {
+    const denied = run(values, digest);
+    assert.ifError(denied.error);
+    assert.notEqual(denied.status, 0);
+    assert.equal(fs.existsSync(outputPath), false);
+  }
+
+  const accepted = run({ ...selected, UNUSED_SECRET: 'fixture-unused-secret' });
+  assert.ifError(accepted.error);
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.doesNotMatch(accepted.stdout, /fixture-unused-secret/);
+  const receipt = JSON.parse(accepted.stdout);
+  assert.equal(receipt.state, 'prepared-not-published');
+  assert.deepEqual(verifyBundle(outputPath, receipt.manifestSha256).target, target);
+  const replay = run(selected);
+  assert.notEqual(replay.status, 0);
+  assert.deepEqual(verifyBundle(outputPath, receipt.manifestSha256).target, target);
+});
