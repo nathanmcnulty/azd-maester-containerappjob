@@ -90,20 +90,27 @@ failure terminates the runner.
 
 ## Mail and optional scopes
 
-Upstream Maester sends `MailRecipient` mail *inside* `Invoke-Maester`, before its
-result returns. This post-return gate cannot prevent or retract that delivery.
-Native qualification must call `Invoke-JobValidation.ps1 -RequireNoMail`; this
-explicit switch refuses a nonempty `MAIL_RECIPIENT` before starting a job.
+The ordinary runner dispatches optional mail through Maester after it verifies
+the structured assessment, engine output and report. Before sending, it conditionally
+creates an execution-specific marker in the configured private archive using the
+job's existing Blob identity. Unauthorized, uncertain or already claimed requests
+fail the run before mail. A send error fails the run with an unverified outcome.
+A new replica of the same execution cannot send again while the claim exists.
+Another scheduled execution gets its own claim.
 
-Normal postprovision calls the helper without that switch, preserving existing
-mail-enabled deployment behavior. The helper still validates assessment integrity
-and Blob/Web App publication, while matching configured inline mail to the
-receipt's `UpstreamUnverified` state. Its `ValidationScope` is explicitly
-`AssessmentAndBlobWebAppPublication`, and `MailDeliveryVerified` is always false.
-A healthy assessment/publication result does not mean mail was delivered, nor
-that an unhealthy run could not already have sent mail. Scheduled/direct mail is
-unchanged. Mail must remain disabled for native qualification of this contract.
-A separate future change would be needed to gate mail before delivery.
+A process that stops between claiming and dispatch may lose the notification.
+Claims are subject to the existing archive lifecycle, including deletion after
+365 days. The locked Graph SDK can retry internally within the one exported
+sender call. There is no verified delivery status or wire-attempt count.
+
+Native qualification must call `Invoke-JobValidation.ps1 -RequireNoMail`, which
+refuses a nonempty `MAIL_RECIPIENT` before starting a job.
+
+Normal postprovision calls the helper without that switch and supports
+`MAIL_RECIPIENT`. The helper validates assessment integrity and Blob/Web App
+publication and expects `UpstreamUnverified` for configured mail. Its
+`ValidationScope` is `AssessmentAndBlobWebAppPublication`, and
+`MailDeliveryVerified` is always false.
 
 The existing explicitly enabled approved-drift adapter is unchanged and retains
 its own input/case/JUnit checks. It does not issue this default-core receipt and

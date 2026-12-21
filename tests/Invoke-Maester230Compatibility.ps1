@@ -22,7 +22,7 @@ if ($isContainer) {
     Import-Module (Join-Path $root 'scripts/Maester.AssessmentEvidence.psm1') -Force
     Import-Module (Join-Path $root 'scripts/Maester.CustomTests.psm1') -Force
     $runnerAst = [Management.Automation.Language.Parser]::ParseInput($runner, [ref]$null, [ref]$null)
-    foreach ($name in 'Initialize-MaesterAssessmentTests','Repair-MaesterWhatIfDiscovery') {
+    foreach ($name in 'Initialize-MaesterAssessmentTests','Repair-MaesterWhatIfDiscovery','New-MaesterMailDispatchClaim') {
         $definition = $runnerAst.Find({
             param($node)
             $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
@@ -37,8 +37,8 @@ else {
     . ([scriptblock]::Create($runner.Substring($first, $last - $first)))
 }
 $configStart = $runner.IndexOf('$pesterConfig = [PesterConfiguration]@{')
-$configEnd = $runner.IndexOf("if (-not", $runner.IndexOf('$maesterInvokeParameters =', $configStart))
 $invokeStart = if ($isContainer) { $runner.IndexOf('Write-Output "Running Invoke-Maester from') } else { $runner.IndexOf('$previousDriftRoot =') }
+$configEnd = if ($isContainer) { $invokeStart } else { $runner.IndexOf("if (-not", $runner.IndexOf('$maesterInvokeParameters =', $configStart)) }
 $invokeEnd = if ($isContainer) { $runner.IndexOf("Write-Output 'Invoke-Maester execution completed.'", $invokeStart) } else { $runner.IndexOf("Write-Output 'Maester assessment health verified", $invokeStart) }
 if ($configStart -lt 0 -or $configEnd -le $configStart -or $invokeStart -lt 0 -or $invokeEnd -le $invokeStart) { throw 'Production invocation blocks not found.' }
 $configBlock = [scriptblock]::Create($runner.Substring($configStart, $configEnd - $configStart))
@@ -46,8 +46,39 @@ $invokeBlock = [scriptblock]::Create($runner.Substring($invokeStart, $invokeEnd 
 # Real Graph package is imported but has no session. Block every network/auth
 # entrypoint even if upstream behavior changes. No fabricated Graph context.
 $global:Maester230TransportAttempts = 0
-foreach ($command in @('Invoke-WebRequest','Invoke-RestMethod','Invoke-MgGraphRequest','Connect-MgGraph','Connect-AzAccount','Connect-ExchangeOnline','Connect-MicrosoftTeams','Install-Module','Send-MtMail','Send-MtTeamsMessage')) {
+foreach ($command in @('Invoke-WebRequest','Invoke-RestMethod','Invoke-MgGraphRequest','Connect-MgGraph','Connect-AzAccount','Connect-ExchangeOnline','Connect-MicrosoftTeams','Install-Module','Send-MtTeamsMessage')) {
     Set-Item -Path "function:global:$command" -Value { $global:Maester230TransportAttempts++; throw 'OFFLINE_TRANSPORT_FORBIDDEN' }
+}
+if ($isContainer) {
+    $mailStart = $runner.IndexOf('$publication = [ordered]@{')
+    $mailEnd = $runner.IndexOf('if (-not [string]::IsNullOrWhiteSpace($StorageAccountName))', $mailStart)
+    if ($mailStart -lt 0 -or $mailEnd -le $mailStart) { throw 'Production prepublication mail block not found.' }
+    $mailBlock = [scriptblock]::Create($runner.Substring($mailStart, $mailEnd - $mailStart))
+    $global:Maester230MockMail = [Collections.Generic.List[object]]::new()
+    $global:Maester230MailContext = $false
+    function global:Get-MgContext {
+        if ($global:Maester230MailContext) {
+            [pscustomobject]@{ AuthType='AppOnly'; Scopes=@(Get-MtGraphScope) }
+        }
+    }
+    function Get-PlainToken { param($ResourceUrl) if ($ResourceUrl -cne 'https://storage.azure.com/') { throw 'Unexpected token scope.' }; 'offline-storage-token' }
+    function global:Invoke-WebRequest {
+        param($Method,$Uri,$Headers,$ContentType,$Body,[switch]$SkipHttpErrorCheck,$MaximumRedirection,$MaximumRetryCount)
+        if ($Method -cne 'Put' -or $Uri -cne 'https://offlinestorage.blob.core.windows.net/archive/mail-dispatch/container-app-job/locked-maester-policy.json' -or
+            $Headers['If-None-Match'] -cne '*' -or $Headers.Authorization -cne 'Bearer offline-storage-token') {
+            $global:Maester230TransportAttempts++
+            throw 'OFFLINE_TRANSPORT_FORBIDDEN'
+        }
+        [pscustomobject]@{ StatusCode=201; Headers=@{} }
+    }
+    function global:Invoke-MgGraphRequest {
+        param($Method,$Uri,$Body)
+        if ($Method -cne 'POST' -or $Uri -cne '/v1.0/users/recipient@example.invalid/sendMail') {
+            $global:Maester230TransportAttempts++
+            throw 'OFFLINE_TRANSPORT_FORBIDDEN'
+        }
+        $global:Maester230MockMail.Add($Body)
+    }
 }
 function global:Test-MtTenantCreationRestricted { $true }
 function global:Test-MtSecurityGroupCreationRestricted {
@@ -141,7 +172,12 @@ if ($false) {
         $junitPath = Join-Path $tempRoot 'pester-junit.xml'
         $outputHtmlPath = Join-Path $tempRoot 'assessment.html'
         $EnableApprovedDrift = $false
-        $MailRecipient = ''
+        $MailRecipient = if ($isContainer -and $mode -in 'policy','runtime-error') { 'recipient@example.invalid' } else { '' }
+        if ($isContainer) {
+            $global:Maester230MockMail.Clear()
+            $StorageAccountName = 'offlinestorage'
+            $executionName = "locked-maester-$mode"
+        }
         . $configBlock
         $maesterInvokeParameters.SkipGraphConnect = $true # Harness-only offline adapter.
         [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'unapproved-inherited-fixture', 'Process')
@@ -153,9 +189,22 @@ if ($false) {
                 if ($EnableCustomTests) {
                     $customEvidence = Get-MaesterCustomEvidence $customPackage $maesterOutput $testsPath
                 }
+                $global:Maester230MailContext = $true
+                try { . $mailBlock }
+                finally { $global:Maester230MailContext = $false }
             }
         } catch { $failure = $_.Exception.Message }
         if ([Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process') -cne 'unapproved-inherited-fixture') { throw 'Ambient drift state was not restored.' }
+        if ($isContainer) {
+            $expectedAttempts = [int]($mode -ceq 'policy')
+            if ($global:Maester230MockMail.Count -ne $expectedAttempts) { throw "Unexpected mail request count for ${mode}. Runner failure: $failure" }
+            if ($expectedAttempts -and (
+                $publication.Mail -cne 'UpstreamUnverified' -or
+                $global:Maester230MockMail[0].message.toRecipients.Count -ne 1 -or
+                $global:Maester230MockMail[0].message.toRecipients[0].emailAddress.address -cne 'recipient@example.invalid' -or
+                $global:Maester230MockMail[0].message.body.content -match 'View detailed test results'
+            )) { throw 'The locked Maester sender changed recipient, link or receipt semantics.' }
+        }
         if ($mode -in @('policy','custom')) {
             if ($failure) { throw "Actual 2.3.0 $mode result failed the production gate: $failure" }
             $counts = $assessmentEvidence.Counts
@@ -174,7 +223,7 @@ if ($false) {
         }
     }
     if ($global:Maester230TransportAttempts -ne 0) { throw 'An upstream network/authentication boundary was reached.' }
-    [ordered]@{ Kind = 'OfflineMaester230Compatibility'; ModuleVersion = $module.Version.ToString(); BundledTestFiles = 519; TransportAttempts = $global:Maester230TransportAttempts; Checks = @($checks.ToArray()) } | ConvertTo-Json -Depth 6
+    [ordered]@{ Kind = 'OfflineMaester230Compatibility'; ModuleVersion = $module.Version.ToString(); BundledTestFiles = 519; TransportAttempts = $global:Maester230TransportAttempts; MockMailRequestsForPolicyFinding = [int]$isContainer; MockMailRequestsForOperationalFailure = 0; Checks = @($checks.ToArray()) } | ConvertTo-Json -Depth 6
 } finally {
     [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $(if ($null -eq $originalDrift) { [System.Management.Automation.Language.NullString]::Value } else { $originalDrift }), 'Process')
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }

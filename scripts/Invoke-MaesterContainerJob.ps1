@@ -206,6 +206,42 @@ function Get-PlainToken {
   finally { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ssPtr) }
 }
 
+function New-MaesterMailDispatchClaim {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][ValidatePattern('^[a-z0-9]{3,24}\z')][string]$AccountName,
+    [Parameter(Mandatory)][ValidatePattern('^[a-z0-9][a-z0-9-]{0,127}\z')][string]$ExecutionName
+  )
+
+  $uri = "https://$AccountName.blob.core.windows.net/archive/mail-dispatch/container-app-job/$ExecutionName.json"
+  try {
+    $token = Get-PlainToken -ResourceUrl 'https://storage.azure.com/'
+    if ($token -isnot [string] -or [string]::IsNullOrWhiteSpace($token)) { throw 'assessment.mailClaimTokenUnavailable' }
+    $headers = @{
+      'Authorization' = "Bearer $token"
+      'If-None-Match' = '*'
+      'x-ms-blob-type' = 'BlockBlob'
+      'x-ms-version' = '2021-12-02'
+      'x-ms-date' = [DateTime]::UtcNow.ToString('R', [Globalization.CultureInfo]::InvariantCulture)
+    }
+    $response = Invoke-WebRequest -Method Put -Uri $uri -Headers $headers -ContentType 'application/json' `
+      -Body '{"schemaVersion":1,"kind":"maester-mail-dispatch-claim"}' -SkipHttpErrorCheck `
+      -MaximumRedirection 0 -MaximumRetryCount 0 -ConnectionTimeoutSeconds 30 -OperationTimeoutSeconds 30 -ErrorAction Stop
+  } catch {
+    throw 'assessment.mailClaimUnverified'
+  }
+  if ($response.StatusCode -isnot [int]) { throw 'assessment.mailClaimUnverified' }
+  if ($response.StatusCode -eq 201) { return }
+  $codes = @(if ($response.Headers -is [Collections.IDictionary]) { $response.Headers['x-ms-error-code'] })
+  if ($codes.Count -eq 1 -and $codes[0] -is [string] -and (
+      ($response.StatusCode -eq 412 -and $codes[0] -cin 'ConditionNotMet','TargetConditionNotMet') -or
+      ($response.StatusCode -eq 409 -and $codes[0] -ceq 'BlobAlreadyExists')
+  )) {
+    throw 'assessment.mailClaimAlreadyExists'
+  }
+  throw 'assessment.mailClaimUnverified'
+}
+
 function Set-BlobContent {
   [CmdletBinding(DefaultParameterSetName = 'File')]
   param(
@@ -407,7 +443,7 @@ if ($EnableCustomTests) {
   Import-Module (Join-Path $PSScriptRoot 'Maester.CustomTests.psm1') -Force -ErrorAction Stop
   $customPackage = Read-MaesterCustomPackage -PackageRoot $CustomPackageRoot -ManifestSha256 $CustomManifestSha256 -ErrorAction Stop
   if ($customPackage.Manifest.PermissionGaps.Count) { throw 'custom.unresolvedPermissions' }
-  if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) { throw 'custom.upstreamMailRunsBeforeAccounting' }
+  if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) { throw 'custom.mailUnsupported' }
   Connect-AzAccount -Identity -Tenant $customPackage.Manifest.TenantId -Subscription $customPackage.Manifest.SubscriptionId -ErrorAction Stop | Out-Null
 }
 else {
@@ -681,12 +717,6 @@ $maesterInvokeParameters = @{
   PesterConfiguration = $pesterConfig
 }
 
-if (-not $EnableApprovedDrift -and -not [string]::IsNullOrWhiteSpace($MailRecipient)) {
-  $maesterInvokeParameters['MailRecipient'] = $MailRecipient
-  $maesterInvokeParameters['MailUserId'] = $MailRecipient
-  Write-Output "Email notifications enabled for recipient: $MailRecipient"
-}
-
 Write-Output "Running Invoke-Maester from test path '$testsPath'"
 $previousDriftRoot = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process')
 try {
@@ -773,7 +803,23 @@ $reportSource = if ($EnableMaester300Evidence) { @{ SourceBytes = $verifiedRepor
 # Upload results to storage
 # ──────────────────────────────────────────────
 
-$publication = [ordered]@{ Archive = 'Disabled'; Latest = 'Disabled'; WebApp = 'Disabled'; Mail = $(if ([string]::IsNullOrWhiteSpace($MailRecipient)) { 'Disabled' } else { 'UpstreamUnverified' }) }
+$publication = [ordered]@{ Archive = 'Disabled'; Latest = 'Disabled'; WebApp = 'Disabled'; Mail = 'Disabled' }
+if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) {
+  if ($StorageAccountName -cnotmatch '^[a-z0-9]{3,24}\z') { throw 'assessment.mailClaimStorageRequired' }
+  # A replica can only send after it creates the logical execution's claim.
+  # Retain the claim even when Graph's reply is lost or the process stops.
+  New-MaesterMailDispatchClaim -AccountName $StorageAccountName -ExecutionName $executionName -ErrorAction Stop
+  $mailResult = $maesterOutput.Where({ $null -ne $_ -and $_.PSObject.Properties['Tests'] }, 'First')[0]
+  try {
+    $mailOutput = @(Send-MtMail -MaesterResults $mailResult -Recipient $MailRecipient -UserId $MailRecipient -TestResultsUri '' 2>&1)
+    if ($mailOutput.Where({ $_ -is [Management.Automation.ErrorRecord] }, 'First').Count) {
+      throw 'mail.errorStream'
+    }
+  } catch {
+    throw 'assessment.mailDispatchUnverified'
+  }
+  $publication.Mail = 'UpstreamUnverified'
+}
 if (-not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
   $storageToken = Get-PlainToken -ResourceUrl 'https://storage.azure.com/'
   $timestamp = Get-Date -Format 'yyyy-MM-dd-HHmmss'
