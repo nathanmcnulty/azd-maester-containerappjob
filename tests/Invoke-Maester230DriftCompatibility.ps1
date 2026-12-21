@@ -13,7 +13,7 @@ Import-Module (Join-Path $root 'scripts/Maester.DriftInputs.psm1') -Force
 Import-Module (Join-Path $root 'scripts/Maester.DriftRun.psm1') -Force
 $source = Get-Content (Join-Path $root 'scripts/Invoke-MaesterContainerJob.ps1') -Raw
 $start = $source.IndexOf('$pesterConfig = [PesterConfiguration]@{')
-$end = $source.IndexOf('if (-not $EnableApprovedDrift', $start)
+$end = $source.IndexOf('Write-Output "Running Invoke-Maester', $start)
 $configBlock = [scriptblock]::Create($source.Substring($start, $end - $start))
 $start = $source.IndexOf('Write-Output "Running Invoke-Maester')
 $end = $source.IndexOf("Write-Output 'Invoke-Maester execution completed.'", $start)
@@ -54,8 +54,13 @@ try {
     $current.baselineManifestSha256 = $baselineHash
     Write-FixtureJson (Join-Path $inputs 'current-manifest.json') $current
     $originalHashes = @(Get-ChildItem $inputs -File | Sort-Object Name | Get-FileHash | Select-Object Hash | ConvertTo-Json -Compress)
-    foreach ($ambient in @('absent','empty','inherited')) {
-        $value = switch ($ambient) { 'absent' { [Management.Automation.Language.NullString]::Value }; 'empty' { '' }; 'inherited' { 'unapproved-inherited-fixture' } }
+    foreach ($ambient in @('absent','empty','inherited','operational-error')) {
+        $operational = $ambient -ceq 'operational-error'
+        if ($operational) {
+            'Describe "Provider failure" { It "OFFLINE.OPERATIONAL: Runtime I/O failure" { throw [IO.IOException]::new("synthetic-provider-unavailable") } }' |
+                Set-Content (Join-Path $testsPath 'ProviderFailure.Tests.ps1')
+        }
+        $value = switch ($ambient) { 'empty' { '' }; 'inherited' { 'unapproved-inherited-fixture' }; default { [Management.Automation.Language.NullString]::Value } }
         [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', $value, 'Process')
         $expectedAmbient = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT','Process')
         $approvedDriftRun = New-MaesterDriftRunRoot
@@ -66,13 +71,27 @@ try {
             $EnableApprovedDrift = $true
             . $configBlock
             $maesterInvokeParameters.SkipGraphConnect = $true
-            . $invokeBlock
-            $r = $approvedDriftRunResult.Result
-            if ([string]$r.CurrentVersion -cne '2.3.0' -or $r.TotalCount -ne 9 -or $r.PassedCount -ne 7 -or $r.FailedCount -ne 2 -or $r.ErrorCount -ne 0) { throw 'Unexpected real 2.3.0 drift accounting.' }
+            $approvedDriftRunResult = $null
+            if ($operational) {
+                $failure = $null
+                try { . $invokeBlock } catch { $failure = $_.Exception }
+                if ($failure.Message -cne 'drift.runFailed' -or $null -ne $approvedDriftRunResult -or
+                    $failure.Data['InvocationException'].Data['InvocationException'].Message -cne 'assessment.unclassifiedFailure') {
+                    throw 'Expected the real engine provider failure to withhold the report path.'
+                }
+            } else {
+                . $invokeBlock
+                $r = $approvedDriftRunResult.Result
+                if ([string]$r.CurrentVersion -cne '2.3.0' -or $r.TotalCount -ne 9 -or $r.PassedCount -ne 7 -or $r.FailedCount -ne 2 -or $r.ErrorCount -ne 0) { throw 'Unexpected real 2.3.0 drift accounting.' }
+            }
             if (Test-Path $approvedDriftReceipt.StageRoot) { throw 'Prepared stage was not cleaned.' }
             $actualAmbient = [Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT','Process')
             if (($null -eq $actualAmbient) -ne ($null -eq $expectedAmbient) -or $actualAmbient -cne $expectedAmbient) { throw 'Ambient state changed.' }
-            $checks.Add([ordered]@{Ambient=$ambient;Total=9;Passed=7;IntentionalFindings=2;Errors=0;StageRemoved=$true})
+            if ($operational) {
+                $checks.Add([ordered]@{Scenario=$ambient;ReportPathWithheld=$true;StageRemoved=$true})
+            } else {
+                $checks.Add([ordered]@{Ambient=$ambient;Total=9;Passed=7;IntentionalFindings=2;Errors=0;StageRemoved=$true})
+            }
         } finally {
             Remove-DriftOwnedDirectory -Path $approvedDriftRun.Root -Parent $approvedDriftRun.Parent -LeafPattern ('^'+[regex]::Escape($approvedDriftRun.Leaf)+'\z')
         }

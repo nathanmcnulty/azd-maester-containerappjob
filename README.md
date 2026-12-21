@@ -8,6 +8,7 @@ Deploys a production-style Maester automation solution on Azure with:
 - Storage-backed report history (`archive`) and latest pointer (`latest/latest.html`)
 - Optional Azure Container Registry with pre-built image for faster startup
 - Optional App Service + Easy Auth portal in WebApp mode
+- [Offline Static Web Apps Standard publisher contract](publisher/README.md) for a separately reviewed publisher
 
 ## Quickstart (recommended)
 
@@ -208,10 +209,10 @@ only Azure `Succeeded` or an HTML file. Policy failures remain valid findings;
 Maester errors, Pester discovery/setup errors and missing core execution (`MT.1068` and `MT.1069`) fail
 validation. The caller needs already-authorized private Blob data access, and
 native qualification must use `-RequireNoMail` with mail disabled. Under the pinned **Maester `3.0.0`** lock,
-inline mail (`MAIL_RECIPIENT`, `INCLUDE_MAIL_SEND=true`) is unsupported and rejected before provision, consent,
+optional mail (`MAIL_RECIPIENT`, `INCLUDE_MAIL_SEND=true`) is unsupported and rejected before provision, consent,
 activation, validation, and runtime authentication. Normal mail-enabled postprovision remains supported only on
 the **Maester `2.3.0`** retention/rollback lock (`95F720822D04271F5E15F4665BC017111DC72E17B97E5D0525CB4EC2FF5BD0B0`),
-where inline mail delivery is explicitly unverified and outside the helper's validation scope. See the [receipt contract and native
+where Maester receives one mail dispatch call after assessment validation and a create-only execution claim. Delivery remains outside the helper's validation scope. See the [receipt contract and native
 validation boundaries](docs/assessment-evidence.md) and [Maester 3.0.0 live promotion guide](docs/maester-300-live-promotion.md).
 
 ### Isolated runtime-only Azure smoke

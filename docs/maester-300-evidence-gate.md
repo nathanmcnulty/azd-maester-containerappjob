@@ -5,7 +5,7 @@ so normal ACR and non-ACR entry points select the 3.0.0 evidence-gated path auto
 The explicit runner switch `-EnableMaester300Evidence` remains supported and fails closed before authentication if
 invoked against a `2.3.0` lock. For a pre-authentication import check, pass `-ValidateRuntimeOnly` (or
 `-ValidateRuntimeOnly -EnableMaester300Evidence` in that order). The 3.0.0 candidate disables pack loading,
-custom suites, configuration drift, and inline mail; incompatible `2.3.0` configurations (`MAIL_RECIPIENT`,
+custom suites, configuration drift, and optional mail; incompatible `2.3.0` configurations (`MAIL_RECIPIENT`,
 `INCLUDE_MAIL_SEND=true`, custom tests, or approved drift) are blocked before ARM provisioning, consent planning,
 image build, validation, and runtime authentication (`scripts/Maester-RuntimeCompatibility.psm1`). Existing
 deployments requiring those features must retain or roll back `Maester` in `runtime-packages.lock.json` to `2.3.0`

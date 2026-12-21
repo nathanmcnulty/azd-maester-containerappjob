@@ -34,7 +34,7 @@ Describe 'Maester ACR image target' {
             env     = @()
             command = @('/bin/sh', '/opt/maester/Start-MaesterContainerJob.sh', 'acr')
             args    = @()
-          })
+          }, [pscustomobject]@{ name = 'sidecar'; image = 'sidecar-image' })
       )
       [pscustomobject]@{
         id         = $Id
@@ -44,7 +44,11 @@ Describe 'Maester ACR image target' {
         tags       = $Tags
         identity   = $Identity
         properties = [pscustomobject]@{
-          configuration = [pscustomobject]@{ registries = @() }
+          configuration = [pscustomobject]@{
+            registries = @()
+            triggerType = 'Schedule'
+            scheduleTriggerConfig = [pscustomobject]@{ cronExpression = '0 0 * * 0' }
+          }
           template      = [pscustomobject]@{ containers = $Containers }
         }
       }
@@ -127,27 +131,103 @@ Describe 'Maester ACR image target' {
       -EnvironmentName $environmentName -ContainerAppJobName $deployedJobName `
       -AcrName 'crmaestertest'
 
-    Should -Invoke Invoke-RestMethod -Times 1 -Exactly -ParameterFilter {
+    Should -Invoke Invoke-RestMethod -Times 2 -Exactly -ParameterFilter {
       $Method -eq 'GET' -and $Uri -like "*/jobs/${deployedJobName}?api-version=*"
     }
     Should -Invoke Invoke-RestMethod -Times 1 -Exactly -ParameterFilter {
-      $Method -eq 'PUT' -and $Uri -like "*/jobs/${deployedJobName}?api-version=*" -and
-      $Body -match 'crmaestertest.azurecr.io/maester@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+      if ($Method -ne 'PATCH' -or $Uri -notlike "*/jobs/${deployedJobName}?api-version=*") { return $false }
+      $patch = $Body | ConvertFrom-Json -AsHashtable
+      $patch.Count -eq 1 -and $patch.properties.Count -eq 2 -and
+        $patch.properties.template.Count -eq 1 -and $patch.properties.template.containers.Count -eq 2 -and
+        $patch.properties.template.containers[0].image -ceq "crmaestertest.azurecr.io/maester@$global:maesterDigest" -and
+        $patch.properties.template.containers[1].image -ceq 'sidecar-image' -and
+        $patch.properties.configuration.Count -eq 1 -and $patch.properties.configuration.registries.Count -eq 1 -and
+        $patch.properties.configuration.registries[0].identity -ceq 'system'
     }
+    Should -Invoke Invoke-RestMethod -Times 0 -Exactly -ParameterFilter { $Method -eq 'PUT' }
     $global:maesterBuildCalls | Should -Be 1
     [System.IO.File]::Exists($global:maesterBuildDockerfile) | Should -BeTrue
     $global:maesterBuildDockerfile | Should -BeExactly (Join-Path (Split-Path -Parent $PSScriptRoot) 'Dockerfile')
   }
 
+  It 'omits configuration entirely when the registry is already configured' {
+    Mock Invoke-RestMethod {
+      if ($Method -ne 'GET') { return }
+      $job = New-VerifiedJobPayload
+      $job.properties.configuration.registries = @(@{ server = 'crmaestertest.azurecr.io'; identity = 'system' })
+      $job
+    }
+
+    & $buildScript -SubscriptionId $subscriptionId -TenantId '22222222-2222-2222-2222-222222222222' -ResourceGroupName $resourceGroupName `
+      -EnvironmentName 'verylongenvironment' -ContainerAppJobName $deployedJobName -AcrName 'crmaestertest'
+
+    Should -Invoke Invoke-RestMethod -Times 1 -Exactly -ParameterFilter {
+      if ($Method -ne 'PATCH') { return $false }
+      $patch = $Body | ConvertFrom-Json -AsHashtable
+      $patch.properties.Count -eq 1 -and $patch.properties.Contains('template')
+    }
+  }
+
+  It 'preserves a schedule change made after the final Job read' {
+    $global:maesterConcurrentCron = $null
+    Mock Invoke-RestMethod {
+      if ($Method -eq 'GET') { return New-VerifiedJobPayload }
+      # Simulate a scheduled Job edit immediately before the update arrives.
+      $global:maesterConcurrentCron = '*/5 * * * *'
+      $patch = $Body | ConvertFrom-Json -AsHashtable
+      $schedule = if ($patch.properties.Contains('configuration')) { $patch.properties.configuration['scheduleTriggerConfig'] }
+      if ($Method -eq 'PUT' -or $schedule) {
+        $global:maesterConcurrentCron = if ($schedule) { $schedule.cronExpression }
+      }
+    }
+
+    try {
+      & $buildScript -SubscriptionId $subscriptionId -TenantId '22222222-2222-2222-2222-222222222222' -ResourceGroupName $resourceGroupName `
+        -EnvironmentName 'verylongenvironment' -ContainerAppJobName $deployedJobName -AcrName 'crmaestertest'
+      $global:maesterConcurrentCron | Should -BeExactly '*/5 * * * *'
+      Should -Invoke Invoke-RestMethod -Times 1 -Exactly -ParameterFilter { $Method -eq 'PATCH' }
+    }
+    finally {
+      Remove-Variable maesterConcurrentCron -Scope Global -ErrorAction SilentlyContinue
+    }
+  }
+
+  It 'does not update the Job after <Drift> changes during the remote build' -ForEach @(
+    @{ Drift = 'schedule' }
+    @{ Drift = 'managed identity' }
+    @{ Drift = 'container template' }
+    @{ Drift = 'exact ARM resource ID' }
+  ) {
+    Mock Invoke-RestMethod {
+      if ($Method -ne 'GET') { return }
+      $job = New-VerifiedJobPayload
+      if ($global:maesterBuildCalls) {
+        switch ($Drift) {
+          'schedule' { $job.properties.configuration.scheduleTriggerConfig.cronExpression = '*/5 * * * *' }
+          'managed identity' { $job.identity.principalId = '44444444-4444-4444-8444-444444444444' }
+          'container template' { $job.properties.template.containers[1].image = 'new-sidecar-image' }
+          'exact ARM resource ID' { $job.id += '-different' }
+        }
+      }
+      $job
+    }
+
+    { & $buildScript -SubscriptionId $subscriptionId -TenantId '22222222-2222-2222-2222-222222222222' -ResourceGroupName $resourceGroupName `
+        -EnvironmentName 'verylongenvironment' -ContainerAppJobName $deployedJobName -AcrName 'crmaestertest' } |
+      Should -Throw '*after the ACR build*'
+    $global:maesterBuildCalls | Should -Be 1
+    Should -Invoke Invoke-RestMethod -Times 0 -Exactly -ParameterFilter { $Method -in @('PATCH', 'PUT') }
+  }
+
   It 'does not update the job if ACR cannot resolve a digest' {
     $global:maesterDigest = 'latest'
     Mock Invoke-RestMethod {
-      if ($Method -eq 'PUT') { throw 'PUT must not be attempted' }
+      if ($Method -ne 'GET') { throw 'Job update must not be attempted' }
       New-VerifiedJobPayload
     }
     { & $buildScript -SubscriptionId $subscriptionId -TenantId $tenantId -ResourceGroupName $resourceGroupName -EnvironmentName $environmentName -ContainerAppJobName $deployedJobName -AcrName 'crmaestertest' } |
       Should -Throw '*did not return a valid digest*'
-    Should -Invoke Invoke-RestMethod -Times 0 -ParameterFilter { $Method -eq 'PUT' }
+    Should -Invoke Invoke-RestMethod -Times 0 -ParameterFilter { $Method -in @('PATCH', 'PUT') }
   }
 
   It 'resolves the verified job from deployment outputs on direct invocation without listing jobs' {
@@ -161,7 +241,7 @@ Describe 'Maester ACR image target' {
     & $buildScript -SubscriptionId $subscriptionId -TenantId $tenantId -ResourceGroupName $resourceGroupName `
       -EnvironmentName $environmentName
 
-    Should -Invoke Invoke-RestMethod -Times 1 -Exactly -ParameterFilter {
+    Should -Invoke Invoke-RestMethod -Times 2 -Exactly -ParameterFilter {
       $Method -eq 'GET' -and $Uri -like "*/jobs/${deployedJobName}?api-version=*"
     }
     $global:maesterBuildCalls | Should -Be 1

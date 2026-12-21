@@ -25,7 +25,7 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     $savedEnv = @{}
     foreach ($name in $envNames) { $savedEnv[$name] = [Environment]::GetEnvironmentVariable($name) }
     $savedFunctions = @{}
-    foreach ($name in 'Connect-AzAccount','Connect-MgGraph','Get-MgContext','Get-AzAccessToken','Invoke-Maester') {
+    foreach ($name in 'Connect-AzAccount','Connect-MgGraph','Get-MgContext','Get-AzAccessToken','Invoke-Maester','Send-MtMail','Get-MgRequestContext','Set-MgRequestContext') {
       $savedFunctions[$name] = (Get-Command $name -CommandType Function -ErrorAction SilentlyContinue).ScriptBlock
     }
     function global:Connect-AzAccount { param([switch]$Identity) throw 'Unmocked authentication forbidden' }
@@ -33,6 +33,9 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     function global:Get-MgContext { throw 'Unmocked Graph forbidden' }
     function global:Get-AzAccessToken { param($ResourceUrl,[switch]$AsSecureString) throw 'Unmocked token forbidden' }
     function global:Invoke-Maester { param($Path,$OutputFolder,$PesterConfiguration,[switch]$NonInteractive,[switch]$PassThru,$OutputFolderFileName,[switch]$DisableTelemetry,[switch]$SkipVersionCheck,$MailRecipient,$MailUserId) throw 'Unmocked assessment forbidden' }
+    function global:Send-MtMail { param($MaesterResults,$Recipient,$UserId,$TestResultsUri) throw 'Unmocked mail transport forbidden' }
+    function global:Get-MgRequestContext { [CmdletBinding()]param() throw 'Unstubbed Graph context read forbidden' }
+    function global:Set-MgRequestContext { [CmdletBinding()]param([int]$MaxRetry) throw 'Unstubbed Graph context change forbidden' }
   }
   BeforeEach {
     foreach ($name in $envNames) { [Environment]::SetEnvironmentVariable($name, $null) }
@@ -41,7 +44,7 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     $env:TMPDIR = $env:TEMP
     $env:STORAGE_ACCOUNT_NAME = 'offlinestorage'
     $env:CONTAINER_APP_JOB_EXECUTION_NAME = 'offline-execution'
-    $global:ReceiptRunner = @{ Mode='good'; Uploads=[Collections.Generic.List[string]]::new(); Receipt=$null; ReceiptJson=$null; Auth=0 }
+    $global:ReceiptRunner = @{ Mode='good'; Uploads=[Collections.Generic.List[string]]::new(); Receipt=$null; ReceiptJson=$null; Auth=0; Claims=0; MaxRetry=3 }
     Mock Get-Module { & $getModuleCommand -Name $Name -ListAvailable:$ListAvailable }
     Mock Get-Module {
       [pscustomobject]@{ Name=$Name; Version=[version]$fixtureVersions[([string]$Name[0])]; Path=(Join-Path $moduleRoot 'Maester.psd1') }
@@ -69,6 +72,31 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
       Set-Content $PesterConfiguration.TestResult.OutputPath.Value "<testsuites tests=`"5`" errors=`"$errors`" failures=`"1`" disabled=`"3`" />"
       if ($global:ReceiptRunner.Mode -eq 'error-stream') { Write-Error 'synthetic upstream detail' -ErrorAction Continue }
       $r
+    }
+    Mock Invoke-WebRequest {
+      $global:ReceiptRunner.Claims++
+      if ($Uri -cne 'https://offlinestorage.blob.core.windows.net/latest/mail-dispatch/container-app-job/offline-execution.json' -or
+          $Method -ne 'Put' -or $Headers['If-None-Match'] -cne '*' -or $Headers.Authorization -cne 'Bearer offline-token' -or
+          $MaximumRetryCount -ne 0 -or $MaximumRedirection -ne 0) { throw 'Unexpected conditional claim request' }
+      switch ($global:ReceiptRunner.Mode) {
+        'claim-denied' { [pscustomobject]@{ StatusCode=403; Headers=@{'x-ms-error-code'='AuthorizationPermissionMismatch'} } }
+        'claim-lost' { throw 'private storage transport detail' }
+        'claim-unknown-conflict' { [pscustomobject]@{ StatusCode=409; Headers=@{'x-ms-error-code'='BlobImmutableDueToPolicy'} } }
+        'claim-already-exists' { [pscustomobject]@{ StatusCode=409; Headers=@{'x-ms-error-code'=@('BlobAlreadyExists')} } }
+        'claim-malformed' { [pscustomobject]@{ StatusCode=@(201,403); Headers=@{} } }
+        default { [pscustomobject]@{ StatusCode=201; Headers=@{} } }
+      }
+    }
+    Mock Get-MgRequestContext { [pscustomobject]@{ MaxRetry=$global:ReceiptRunner.MaxRetry } }
+    Mock Set-MgRequestContext {
+      if ($MaxRetry -eq 0 -and $global:ReceiptRunner.Mode -eq 'mail-context-unchanged') { return }
+      if ($MaxRetry -eq 3 -and $global:ReceiptRunner.Mode -eq 'mail-context-restore-failure') { throw 'synthetic restore failure' }
+      $global:ReceiptRunner.MaxRetry = $MaxRetry
+    }
+    Mock Send-MtMail {
+      if ($global:ReceiptRunner.MaxRetry -ne 0) { throw 'Graph retry must be disabled during the sender call.' }
+      if ($global:ReceiptRunner.Mode -eq 'mail-write-error') { Write-Error 'private mail dispatch detail' -ErrorAction Continue }
+      if ($global:ReceiptRunner.Mode -eq 'mail-throw') { throw 'private mail dispatch detail' }
     }
     Mock Invoke-RestMethod {
       if ($Method -ne 'Put' -or $Uri -notlike 'https://offlinestorage.blob.core.windows.net/*') { throw 'Unexpected network request' }
@@ -120,6 +148,8 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     $global:ReceiptRunner.Receipt.Runtime.PowerShell | Should -BeExactly $PSVersionTable.PSVersion.ToString()
     ($output -join "`n") | Should -Not -Match 'private fixture|offline-token|offline-tenant'
     Should -Invoke Invoke-Maester -Times 1 -Exactly
+    Should -Invoke Send-MtMail -Times 0 -Exactly
+    $global:ReceiptRunner.Claims | Should -Be 0
   }
   It 'rejects an unreviewed production PowerShell version <_>' -ForEach @('7.6.7','7.7.0') {
     $null = & (Join-Path $staged 'Invoke-MaesterContainerJob.ps1')
@@ -127,18 +157,80 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     $r.Runtime.PowerShell = $_
     { Assert-MaesterValidationReceipt -Json ($r | ConvertTo-Json -Depth 20) -ExecutionName 'offline-execution' -ExpectedSource $r.Source -ExpectedModules $r.Runtime.Modules -NotBefore ([datetimeoffset]::UtcNow.AddMinutes(-1)) -ExpectWebApp $false } | Should -Throw '*validation.receiptInvalidOrMismatched*'
   }
-  It 'preserves upstream inline mail configuration while attesting no delivery guarantee' {
+  It 'dispatches mail once for an ordinary policy finding after the assessment gate' {
     $env:MAIL_RECIPIENT = 'recipient@example.invalid'
     $null = & (Join-Path $staged 'Invoke-MaesterContainerJob.ps1')
     $global:ReceiptRunner.Receipt.Publication.Mail | Should -Be 'UpstreamUnverified'
-    Should -Invoke Invoke-Maester -Times 1 -Exactly -ParameterFilter { $MailRecipient -eq 'recipient@example.invalid' -and $MailUserId -eq $MailRecipient }
+    $global:ReceiptRunner.MaxRetry | Should -Be 3
+    Should -Invoke Invoke-Maester -Times 1 -Exactly -ParameterFilter { -not $MailRecipient -and -not $MailUserId }
+    Should -Invoke Send-MtMail -Times 1 -Exactly -ParameterFilter {
+      $Recipient -eq 'recipient@example.invalid' -and $UserId -eq $Recipient -and
+        [string]::IsNullOrEmpty($TestResultsUri) -and $MaesterResults.FailedCount -eq 1 -and $MaesterResults.ErrorCount -eq 0
+    }
+  }
+  It 'reports ambiguous <_> once without claiming delivery or publishing a receipt' -ForEach @('mail-write-error','mail-throw') {
+    $env:MAIL_RECIPIENT = 'recipient@example.invalid'
+    $global:ReceiptRunner.Mode = $_
+    $observed = [Collections.Generic.List[object]]::new()
+    $failure = $null
+    try {
+      & (Join-Path $staged 'Invoke-MaesterContainerJob.ps1') *>&1 | ForEach-Object { $observed.Add($_) }
+    } catch {
+      $failure = $_.Exception.Message
+    }
+    $failure | Should -BeExactly 'assessment.mailDispatchUnverified'
+    ($observed -join "`n") | Should -Not -Match 'private mail dispatch detail'
+    $global:ReceiptRunner.Uploads.Count | Should -Be 0
+    $global:ReceiptRunner.Receipt | Should -BeNullOrEmpty
+    $global:ReceiptRunner.MaxRetry | Should -Be 3
+    Should -Invoke Send-MtMail -Times 1 -Exactly
+  }
+  It 'does not send when the Graph SDK retry setting cannot be verified' {
+    $env:MAIL_RECIPIENT = 'recipient@example.invalid'
+    $global:ReceiptRunner.Mode = 'mail-context-unchanged'
+    { & (Join-Path $staged 'Invoke-MaesterContainerJob.ps1') } | Should -Throw '*assessment.mailDispatchUnverified*'
+    $global:ReceiptRunner.Claims | Should -Be 1
+    $global:ReceiptRunner.MaxRetry | Should -Be 3
+    Should -Invoke Send-MtMail -Times 0 -Exactly
+  }
+  It 'keeps the claim and fails without a receipt when the SDK context cannot be restored' {
+    $env:MAIL_RECIPIENT = 'recipient@example.invalid'
+    $global:ReceiptRunner.Mode = 'mail-context-restore-failure'
+    { & (Join-Path $staged 'Invoke-MaesterContainerJob.ps1') } | Should -Throw '*assessment.mailDispatchUnverified*'
+    $global:ReceiptRunner.Claims | Should -Be 1
+    $global:ReceiptRunner.Receipt | Should -BeNullOrEmpty
+    Should -Invoke Send-MtMail -Times 1 -Exactly
+  }
+  It 'blocks mail if the create-only claim is unavailable: <mode>' -ForEach @(
+    @{mode='claim-denied';code='assessment.mailClaimUnverified'},
+    @{mode='claim-lost';code='assessment.mailClaimUnverified'},
+    @{mode='claim-unknown-conflict';code='assessment.mailClaimUnverified'},
+    @{mode='claim-malformed';code='assessment.mailClaimUnverified'},
+    @{mode='claim-already-exists';code='assessment.mailClaimAlreadyExists'}
+  ) {
+    $env:MAIL_RECIPIENT = 'recipient@example.invalid'
+    $global:ReceiptRunner.Mode = $mode
+    { & (Join-Path $staged 'Invoke-MaesterContainerJob.ps1') } | Should -Throw "*$code*"
+    $global:ReceiptRunner.Claims | Should -Be 1
+    $global:ReceiptRunner.Uploads.Count | Should -Be 0
+    Should -Invoke Send-MtMail -Times 0 -Exactly
+  }
+  It 'fails closed when configured mail has no authorized storage destination' {
+    $env:MAIL_RECIPIENT = 'recipient@example.invalid'
+    $env:STORAGE_ACCOUNT_NAME = $null
+    { & (Join-Path $staged 'Invoke-MaesterContainerJob.ps1') } | Should -Throw '*assessment.mailClaimStorageRequired*'
+    $global:ReceiptRunner.Claims | Should -Be 0
+    Should -Invoke Send-MtMail -Times 0 -Exactly
   }
   It 'rejects <_> before any report or receipt upload' -ForEach @('maester-error','engine-error','no-report') {
+    $env:MAIL_RECIPIENT = 'recipient@example.invalid'
     $global:ReceiptRunner.Mode = $_
     { & (Join-Path $staged 'Invoke-MaesterContainerJob.ps1') } | Should -Throw '*assessment.*'
     $global:ReceiptRunner.Uploads.Count | Should -Be 0
+    Should -Invoke Send-MtMail -Times 0 -Exactly
   }
   It 'rejects a nonterminating assessment error even when the evidence is otherwise valid' {
+    $env:MAIL_RECIPIENT = 'recipient@example.invalid'
     $global:ReceiptRunner.Mode = 'error-stream'
     $observed = [Collections.Generic.List[object]]::new()
     $failure = $null
@@ -152,6 +244,7 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     $failure | Should -BeExactly 'Invoke-Maester failed: assessment.errorStream'
     [bool](($observed -join "`n") -match 'synthetic upstream detail|private fixture|offline-token|offline-tenant') | Should -BeFalse
     Should -Invoke Invoke-Maester -Times 1 -Exactly
+    Should -Invoke Send-MtMail -Times 0 -Exactly
   }
   It 'records archive failure without claiming required publication succeeded' {
     $global:ReceiptRunner.Mode = 'archive-failure'
@@ -171,6 +264,7 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     $global:ReceiptRunner.Auth | Should -Be 0
     $global:ReceiptRunner.Uploads.Count | Should -Be 0
     Should -Invoke Invoke-Maester -Times 0 -Exactly
+    Should -Invoke Send-MtMail -Times 0 -Exactly
   }
   It 'rejects missing or newline-suffixed execution identity before authentication' -ForEach @($null, "offline-execution`n") {
     $env:CONTAINER_APP_JOB_EXECUTION_NAME = $_

@@ -140,12 +140,12 @@ Describe 'Execution-bound sanitized receipt validator' {
     $r = Assert-MaesterValidationReceipt -Json ($receipt | ConvertTo-Json -Depth 8) @expected
     $r.Assessment.Counts.FailedCount | Should -Be 1
   }
-  It 'accepts configured inline mail only as unverified outside no-mail qualification' {
+  It 'accepts configured mail only as unverified outside no-mail qualification' {
     $receipt.Publication.Mail = 'UpstreamUnverified'
     $r = Assert-MaesterValidationReceipt -Json ($receipt | ConvertTo-Json -Depth 8) @expected -ExpectMail $true
     $r.Publication.Mail | Should -Be 'UpstreamUnverified'
   }
-  It 'rejects disabled mail evidence when the configured job has inline mail' {
+  It 'rejects disabled mail evidence when the configured job has mail configured' {
     { Assert-MaesterValidationReceipt -Json ($receipt | ConvertTo-Json -Depth 8) @expected -ExpectMail $true } | Should -Throw '*receiptInvalidOrMismatched*'
   }
   It 'fails closed for <_>' -ForEach @('old-execution','stale','future','runner','gate','lock','runtime','modules','schema-string','schema-boolean','count-boolean','count-string','zero-tests','errors','junit','core','report-hash','archive','latest','webapp','mail','modules-count-key','core-count-key','wrong-type','extra-field') {
