@@ -2,7 +2,7 @@
 
 This candidate stages the canonical Caddy viewer source for the Container Apps Job host. It continues the [Container prototype](https://github.com/nathanmcnulty/azd-maester-containerappjob/pull/29) for [host issue #42](https://github.com/nathanmcnulty/azd-maester-containerappjob/issues/42) and the [two-host review](https://github.com/nathanmcnulty/azd-reference/issues/129).
 
-The component lock records `maester-caddy-viewer@0.2.1` from [Reference 5305707](https://github.com/nathanmcnulty/azd-reference/commit/53057073ea25f8a0fa736eb49e03d764e8cc518a). All 14 managed files, including the prototype source ledger, came from the Reference synchronizer. Build with `viewer/vendor/Azd.MaesterCaddyViewer` as the Docker context and its `viewer/Dockerfile` as the build file.
+The component lock records `maester-caddy-viewer@0.2.2` from [Reference b7c8e44](https://github.com/nathanmcnulty/azd-reference/commit/b7c8e448022b86f6dc85376e4e2b03a57f3dfcb2). All 14 managed files, including the prototype source ledger, came from the Reference synchronizer. Build with `viewer/vendor/Azd.MaesterCaddyViewer` as the Docker context and its `viewer/Dockerfile` as the build file.
 
 Prepare the local Linux x64 image pair from the same locked build context.
 
@@ -33,6 +33,6 @@ The receipt records the exact publisher and reader role IDs, app and identity, a
 
 The runner accepts the explicit ACR launcher arguments `acr -EnableCaddyViewerProjection -CaddyViewerTenantId <tenant> -CaddyViewerEnvironment <environment>`. It validates the exact Maester template before authentication, checks both Azure and Graph tenant identity, and publishes only a qualified projection to the fixed `viewer-projection` container. The legacy App Service and mail paths are incompatible with projection. Ordinary ACR and non-ACR invocations keep their existing default command and publication behavior.
 
-The converter at 0.2.1 supports the exact Maester 2.3.0 template with SHA-256 `274843aa18e7e3a0637622820eb6c1109b7fa4ad89919abe76816325065eaf4f`. The worker must use the same template. Select `MAESTER_VERSION=2.3.0` only for a 2.3.0 producer. The worker recipe otherwise defaults to 2.2.0 and verifies the selected package and template as a pair.
+The converter at 0.2.2 supports the exact Maester 2.3.0 template with SHA-256 `274843aa18e7e3a0637622820eb6c1109b7fa4ad89919abe76816325065eaf4f`. The worker must use the same template. Select `MAESTER_VERSION=2.3.0` only for a 2.3.0 producer. The worker recipe otherwise defaults to 2.2.0 and verifies the selected package and template as a pair.
 
 Before applying the stage or setting the explicit job command, verify the signed immutable worker and Caddy images and their reviewed SBOM and provenance, the exact job and scope, and the approved audience and secret reference. Stage and verify authentication before enabling ingress. A separate owner-reviewed rollout must journal the new role, app and identity for rollback and delete only those owned resources. Follow [native issue #45](https://github.com/nathanmcnulty/azd-maester-containerappjob/issues/45) for the access and lifecycle trial.
