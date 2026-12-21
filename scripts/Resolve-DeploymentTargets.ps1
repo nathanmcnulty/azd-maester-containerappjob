@@ -5,8 +5,9 @@ function Assert-MaesterAzdEnvironmentContext {
   if ($env:AZURE_ENV_NAME -and $env:AZURE_ENV_NAME -ine $EnvironmentName) {
     throw 'The process Azure environment differs from the requested azd environment.'
   }
-  $defaultValues = & azd env get-values --output json | ConvertFrom-Json -AsHashtable
-  if ($LASTEXITCODE -ne 0 -or -not $defaultValues -or $defaultValues['AZURE_ENV_NAME'] -ine $EnvironmentName) {
+  $defaultValues = & azd env get-values --output json | ConvertFrom-Json -AsHashtable -NoEnumerate
+  if ($LASTEXITCODE -ne 0 -or $defaultValues -isnot [Collections.IDictionary] -or
+      $defaultValues['AZURE_ENV_NAME'] -isnot [string] -or $defaultValues['AZURE_ENV_NAME'] -ine $EnvironmentName) {
     throw 'The default azd environment differs from the requested environment.'
   }
   return $defaultValues
@@ -14,14 +15,27 @@ function Assert-MaesterAzdEnvironmentContext {
 
 function Get-MaesterDeploymentValues {
   [CmdletBinding()]
-  param([Parameter(Mandatory)][string]$EnvironmentName, [Parameter(Mandatory)][string]$SubscriptionId, [Parameter(Mandatory)][string]$ResourceGroupName)
+  param(
+    [Parameter(Mandatory)][string]$EnvironmentName,
+    [Parameter(Mandatory)][string]$SubscriptionId,
+    [Parameter(Mandatory)][string]$ResourceGroupName,
+    [ValidateNotNullOrEmpty()][string]$TenantId
+  )
 
-  Assert-MaesterAzdEnvironmentContext -EnvironmentName $EnvironmentName | Out-Null
-  $values = & azd env get-values -e $EnvironmentName --output json | ConvertFrom-Json -AsHashtable
-  if ($LASTEXITCODE -ne 0 -or -not $values -or $values['AZURE_ENV_NAME'] -ine $EnvironmentName -or
-      $values['AZURE_SUBSCRIPTION_ID'] -ine $SubscriptionId -or
-      ($values['AZURE_RESOURCE_GROUP'] -and $values['AZURE_RESOURCE_GROUP'] -ine $ResourceGroupName)) {
-    throw 'The requested azd environment and selected Azure subscription/resource group could not be verified.'
+  $defaultValues = Assert-MaesterAzdEnvironmentContext -EnvironmentName $EnvironmentName
+  if ($defaultValues['AZURE_SUBSCRIPTION_ID'] -isnot [string] -or $defaultValues['AZURE_SUBSCRIPTION_ID'] -ine $SubscriptionId -or
+      ($TenantId -and ($defaultValues['AZURE_TENANT_ID'] -isnot [string] -or $defaultValues['AZURE_TENANT_ID'] -ine $TenantId))) {
+    throw 'The default azd subscription or tenant differs from the requested binding.'
+  }
+
+  $values = & azd env get-values -e $EnvironmentName --output json | ConvertFrom-Json -AsHashtable -NoEnumerate
+  if ($LASTEXITCODE -ne 0 -or $values -isnot [Collections.IDictionary] -or
+      $values['AZURE_ENV_NAME'] -isnot [string] -or $values['AZURE_ENV_NAME'] -ine $EnvironmentName -or
+      $values['AZURE_SUBSCRIPTION_ID'] -isnot [string] -or $values['AZURE_SUBSCRIPTION_ID'] -ine $SubscriptionId -or
+      ($values.Contains('AZURE_RESOURCE_GROUP') -and ($values['AZURE_RESOURCE_GROUP'] -isnot [string] -or
+        ($values['AZURE_RESOURCE_GROUP'] -and $values['AZURE_RESOURCE_GROUP'] -ine $ResourceGroupName))) -or
+      ($TenantId -and ($values['AZURE_TENANT_ID'] -isnot [string] -or $values['AZURE_TENANT_ID'] -ine $TenantId))) {
+    throw 'The requested azd environment and selected Azure subscription/resource group/tenant could not be verified.'
   }
   return $values
 }
