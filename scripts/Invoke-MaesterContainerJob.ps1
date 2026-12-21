@@ -80,11 +80,12 @@ function Repair-MaesterWhatIfDiscovery {
   if ($file -isnot [IO.FileInfo] -or $file.LinkType) { throw 'assessment.whatIfSourceInvalid' }
   $source = [IO.File]::ReadAllText($path).TrimStart([char]0xFEFF).Replace("`r`n", "`n")
   $originalHash = '4EAFA3104AA711BB186E0633AC1EF8BA9074F9160AF8573D35570559B03BA384'
-  $patchedHash = '957AC886DF9FFFBEB75BA5F27CE0735057142F8BEDEA383D80FFE4858D138939'
+  $collectionHash = '957AC886DF9FFFBEB75BA5F27CE0735057142F8BEDEA383D80FFE4858D138939'
+  $patchedHash = '9F0C92B4718C7402B36779E1CC0F5DB42664CF89F4C9AC8E34F94EBBA0C45D7F'
   $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($source)))
-  if ($hash -cne $originalHash -and $hash -cne $patchedHash) { throw 'assessment.whatIfSourceUnrecognized' }
-  $changed = $hash -ceq $originalHash
-  if ($changed) {
+  if ($hash -cne $originalHash -and $hash -cne $collectionHash -and $hash -cne $patchedHash) { throw 'assessment.whatIfSourceUnrecognized' }
+  $changed = $hash -cne $patchedHash
+  if ($hash -ceq $originalHash) {
     $replacements = @(
       @('$RegularUsers = Get-MtUser -Count 5 -UserType ''Member''', '$RegularUsers = @(Get-MtUser -Count 5 -UserType ''Member'')'),
       @('$AdminUsers = Get-MtUser -Count 5 -UserType ''Admin''', '$AdminUsers = @(Get-MtUser -Count 5 -UserType ''Admin'')'),
@@ -97,6 +98,35 @@ function Repair-MaesterWhatIfDiscovery {
     foreach ($pair in $replacements) {
       if ([regex]::Matches($source, [regex]::Escape($pair[0])).Count -ne 1) { throw 'assessment.whatIfSourceUnrecognized' }
       $source = $source.Replace($pair[0], $pair[1])
+    }
+    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($source)))
+    if ($hash -cne $collectionHash) { throw 'assessment.whatIfPatchInvalid' }
+  }
+  if ($changed) {
+    # Explicitly enumerate IDs so a legitimate empty array stays empty under strict mode.
+    # Discovery errors must reach Pester instead of masquerading as empty results.
+    $emergencyQuery = @'
+$EmergencyAccessUsers = @(Get-MtUser -Count 5 -UserType 'EmergencyAccess' -ErrorAction Stop)
+        $EmergencyAccessIds = @(foreach ($user in $EmergencyAccessUsers) {
+            if ($null -eq $user -or $user.id -isnot [string] -or [string]::IsNullOrWhiteSpace($user.id)) {
+                throw 'assessment.whatIfEmergencyUserInvalid'
+            }
+            $user.id
+        })
+'@
+    $replacements = @(
+      @('$RegularUsers = @(Get-MtUser -Count 5 -UserType ''Member'')', '$RegularUsers = @(Get-MtUser -Count 5 -UserType ''Member'' -ErrorAction Stop)'),
+      @('$AdminUsers = @(Get-MtUser -Count 5 -UserType ''Admin'')', '$AdminUsers = @(Get-MtUser -Count 5 -UserType ''Admin'' -ErrorAction Stop)'),
+      @('$EmergencyAccessUsers = @(Get-MtUser -Count 5 -UserType ''EmergencyAccess'')', $emergencyQuery),
+      @('$EmergencyAccessUsers.id', '$EmergencyAccessIds', 2),
+      @('$($RegularUsers.id)', '$($RegularUsers | ForEach-Object { $_.id })'),
+      @('$($AdminUsers.id)', '$($AdminUsers | ForEach-Object { $_.id })'),
+      @('$EntraIDPlan = "NotConnected"', 'throw')
+    )
+    foreach ($replacement in $replacements) {
+      $expected = if ($replacement.Count -eq 3) { $replacement[2] } else { 1 }
+      if ([regex]::Matches($source, [regex]::Escape($replacement[0])).Count -ne $expected) { throw 'assessment.whatIfSourceUnrecognized' }
+      $source = $source.Replace($replacement[0], $replacement[1])
     }
     $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($source)))
     if ($hash -cne $patchedHash) { throw 'assessment.whatIfPatchInvalid' }
