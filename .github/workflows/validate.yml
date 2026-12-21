@@ -55,6 +55,12 @@ jobs:
               $result.InconclusiveCount -gt 0 -or $result.SkippedCount -gt 0 -or $result.NotRunCount -gt 0) {
             throw 'Container Apps Job validation requires passing tests and no failed, inconclusive, skipped, or unexecuted tests.'
           }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Validate the offline Static Web Apps publisher contract
+        shell: bash
+        run: node --test tests/SwaPublisher.test.cjs
       - name: Exercise bootstrap failure boundaries
         shell: bash
         run: |
