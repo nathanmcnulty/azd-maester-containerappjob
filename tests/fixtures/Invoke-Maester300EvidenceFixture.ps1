@@ -239,6 +239,7 @@ function Invoke-Maester {
   $selectedIds = @('MT.1068','MT.1069','GATE.1001','GATE.1002','GATE.1003','GATE.1004','GATE.1005','GATE.1006')
   if ($state.Mode -ceq 'mixed-discovery') { $selectedIds += 'GATE.1007' }
   if ($state.Mode -ceq 'no-engine') { $selectedIds = @('MT.1068','MT.1069') }
+  if ($state.Mode -ceq 'skipped-only') { $selectedIds = @('MT.1068','MT.1069','GATE.1005') }
   $skipBuiltIn = $false
   if ($state.Mode -eq 'clean') { $parameters.ExcludeTestId += 'GATE.1004','GATE.1006' }
   if ($state.Mode -eq 'native-error') { $parameters.ExcludeTestId = @() }
@@ -352,6 +353,18 @@ function Invoke-Maester {
     'engine-count-mismatch' {
       [xml]$xml = Get-Content -LiteralPath $pesterWitnessPath -Raw
       $xml.DocumentElement.SetAttribute('failed', '0')
+      $xml.Save($pesterWitnessPath)
+    }
+    'engine-case-substitution' {
+      [xml]$xml = Get-Content -LiteralPath $pesterWitnessPath -Raw
+      $case = $xml.SelectSingleNode("//test-case[@result='Passed']")
+      $case.SetAttribute('fullname', $case.GetAttribute('fullname') + ' unrelated case')
+      $xml.Save($pesterWitnessPath)
+    }
+    'engine-case-status-swap' {
+      [xml]$xml = Get-Content -LiteralPath $pesterWitnessPath -Raw
+      $xml.SelectSingleNode("//test-case[@result='Passed']").SetAttribute('result', 'Failed')
+      $xml.SelectSingleNode("//test-case[@result='Failed' and contains(@fullname,'GATE.1004')]").SetAttribute('result', 'Passed')
       $xml.Save($pesterWitnessPath)
     }
     'engine-suite-failure' {
@@ -527,7 +540,10 @@ if ($Scenario -ceq 'MissingPester') {
   foreach ($mode in $cases.Keys) { Assert-Rejected $mode "assessment.v3.$($cases[$mode])" }
   Assert-Rejected 'engine-count-mismatch' 'assessment.pesterEngineCountMismatch'
   Assert-Rejected 'engine-suite-failure' 'assessment.pesterEngineFailure'
-  Assert-Rejected 'no-engine' 'assessment.pesterEngineCountMismatch'
+  Assert-Rejected 'no-engine' 'assessment.pesterEngineNoExecutedCases'
+  Assert-Rejected 'skipped-only' 'assessment.pesterEngineNoExecutedCases'
+  Assert-Rejected 'engine-case-substitution' 'assessment.pesterEngineMembershipMismatch'
+  Assert-Rejected 'engine-case-status-swap' 'assessment.pesterEngineMembershipMismatch'
   $brokenSuite = Join-Path $tests 'Custom/BrokenDiscovery.Tests.ps1'
   @'
 throw [IO.IOException]::new("Synthetic discovery container failure.")

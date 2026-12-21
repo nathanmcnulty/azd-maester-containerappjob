@@ -416,17 +416,61 @@ function Get-MaesterPesterEngineEvidenceHash {
   # errors on a suite. A regular assertion fails a test case instead.
   if ($root.SelectSingleNode('.//test-suite/failure | .//error')) { throw 'assessment.pesterEngineFailure' }
   $counts = Get-MaesterXmlCounts -Root $root -Attributes 'total','passed','failed','skipped','inconclusive'
-  $expected = [ordered]@{ Passed = 0; Failed = 0; Skipped = 0; NotRun = 0; Investigate = 0 }
+  # The locked XML omits NotRun tests. Match each visible case by its
+  # assembly file and the expanded test name Maester uses for its result.
+  $pending = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
   foreach ($row in $Rows) {
-    if ($row.Format -ceq 'Pester') { $expected[$row.Result]++ }
+    if ($row.Format -cne 'Pester' -or $row.Result -ceq 'NotRun') { continue }
+    if ($row.ScriptBlockFile -isnot [string] -or -not [IO.Path]::IsPathFullyQualified($row.ScriptBlockFile)) {
+      throw 'assessment.pesterEngineMembershipMismatch'
+    }
+    $key = $row.ScriptBlockFile + [char]0 + $row.Name
+    $assertions = @($row.ErrorRecord | Where-Object { $null -ne $_ })
+    $expectedResult = $row.Result
+    if ($row.Result -ceq 'Investigate') {
+      $expectedResult = if ($assertions.Count) {
+        switch -CaseSensitive ($assertions[0].FullyQualifiedErrorId) {
+          'PesterAssertionFailed' { 'Failed' }
+          'PesterTestSkipped' { 'Skipped' }
+          'PesterTestInconclusive' { 'Inconclusive' }
+          default { throw 'assessment.pesterEngineMembershipMismatch' }
+        }
+      } else { 'Passed' }
+    }
+    if ($expectedResult -ceq 'Failed' -and ($assertions.Count -eq 0 -or
+        @($assertions | Where-Object { $_.FullyQualifiedErrorId -cne 'PesterAssertionFailed' }).Count)) {
+      throw 'assessment.pesterEngineMembershipMismatch'
+    }
+    if (-not $pending.TryAdd($key, $expectedResult)) { throw 'assessment.pesterEngineMembershipMismatch' }
   }
-  $executed = $expected.Passed + $expected.Failed + $expected.Skipped + $expected.Investigate
-  if ($executed -le 0 -or $counts.total -ne $executed -or $root.SelectNodes('.//test-case').Count -ne $counts.total -or
-      $counts.passed -lt $expected.Passed -or $counts.failed -lt $expected.Failed -or
-      ($counts.skipped + $counts.inconclusive) -lt $expected.Skipped -or
-      ($counts.passed + $counts.failed + $counts.skipped + $counts.inconclusive) -ne $counts.total) {
-    throw 'assessment.pesterEngineCountMismatch'
+  $actual = [ordered]@{ passed = 0; failed = 0; skipped = 0; inconclusive = 0; total = 0 }
+  foreach ($case in $root.SelectNodes('.//test-case')) {
+    $assembly = $case.SelectSingleNode("ancestor::test-suite[@type='Assembly'][1]")
+    $parentSuite = $case.SelectSingleNode('parent::test-suite')
+    if ($null -eq $assembly -or $null -eq $parentSuite) { throw 'assessment.pesterEngineMembershipMismatch' }
+    $prefix = $parentSuite.GetAttribute('fullname') + '.'
+    $fullName = $case.GetAttribute('fullname')
+    if (-not $fullName.StartsWith($prefix, [StringComparison]::Ordinal) -or $case.GetAttribute('site') -eq 'Parent') {
+      throw 'assessment.pesterEngineMembershipMismatch'
+    }
+    $name = $fullName.Substring($prefix.Length)
+    $helpIndex = $name.IndexOf('See https', [StringComparison]::Ordinal)
+    if ($helpIndex -gt 0) { $name = $name.Substring(0, $helpIndex).Trim() }
+    $key = $assembly.GetAttribute('fullname') + [char]0 + $name
+    $expectedResult = ''
+    $result = $case.GetAttribute('result')
+    if (-not $pending.Remove($key, [ref]$expectedResult) -or
+        ($result -cne $expectedResult -and -not ($expectedResult -ceq 'Skipped' -and $result -ceq 'Inconclusive'))) {
+      throw 'assessment.pesterEngineMembershipMismatch'
+    }
+    $actual[$result.ToLowerInvariant()]++
+    $actual.total++
   }
+  if ($pending.Count) { throw 'assessment.pesterEngineMembershipMismatch' }
+  foreach ($name in $actual.Keys) {
+    if ($actual[$name] -ne $counts[$name]) { throw 'assessment.pesterEngineCountMismatch' }
+  }
+  if (($actual.passed + $actual.failed) -eq 0) { throw 'assessment.pesterEngineNoExecutedCases' }
   [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
 }
 

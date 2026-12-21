@@ -23,8 +23,11 @@ must agree with any recorded Maester tenant context and with the available
 Graph, Azure and explicit `AZURE_TENANT_ID` context.
 
 Pester produces a raw NUnit3 witness in the new private run directory. The
-gate binds its times and test counts to the invocation, rejects failed suites
-before publication, and records the witness SHA-256. Maester's combined
+gate binds its times to the invocation and reconciles each raw Pester case by
+assembly path, expanded test name, and disposition. It requires an executed
+pass or policy assertion, rejects failed suites before publication, and records
+the witness SHA-256. A native-only, skipped-only, or excluded-only run cannot
+qualify under this mixed profile. Maester's combined
 JUnit export is generated only after the raw witness passes because converted
 rows can omit failed discovery. The gate compares JSON and HTML bytes against
 the pinned 3.0.0 exports of the same result. The unredacted single-tenant report uses a
@@ -57,7 +60,9 @@ The fixture runs the verified PowerShell 7.6.6 binary and the Maester 3.0.0
 package with controlled native and Pester cases. It intercepts authentication
 and publication, checks the runner's approved invocation inputs and exercises
 the same gate and publication boundary used by the candidate. It checks
-both a mixed run and a clean run with executed passes. Stale and altered
+both a mixed run and a clean run with executed passes. It checks that a skipped-only
+run and count-preserving substitutions of case names or dispositions block
+publication. Stale and altered
 artifacts, including an earlier duplicate data element and JUnit with
 matching case names and counts, must produce zero uploads. For the mixed
 run, the archived, latest and web report bytes must match the receipt's HTML
@@ -75,7 +80,8 @@ digest. This change can be reviewed and run independently of merging #68.
   qualify activation and pull from the actual native job host.
 - **Native assessment and publication.** In a separately authorized manual
   run with private test destinations, verify a real execution's catalog
-  coverage, managed identity, required application roles, optional workload
+  coverage against expected native instance IDs and executed dispositions,
+  managed identity, required application roles, optional workload
   connections, artifact readback and candidate receipt consumer. Review the
   full 3.0.0 coverage and permission delta before changing any grants.
 - **Rollback.** Record the verified 2.3.0 image and bundle digests and their
