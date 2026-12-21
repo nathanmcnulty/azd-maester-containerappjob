@@ -113,16 +113,39 @@ if ([string]::IsNullOrWhiteSpace($ContainerAppJobName)) {
 if ($ContainerAppJobName -notmatch '^[a-zA-Z0-9][a-zA-Z0-9-]*$') {
   throw "Invalid Container App Job name '$ContainerAppJobName'."
 }
-$jobPath = "${jobsBasePath}/${ContainerAppJobName}?api-version=2024-03-01"
-try {
-  $jobPayload = Invoke-RestMethod -Method GET -Uri "https://management.azure.com$jobPath" -Headers $armHeaders
+$jobId = "$jobsBasePath/$ContainerAppJobName"
+$jobUri = "https://management.azure.com${jobId}?api-version=2024-03-01"
+
+function Get-AcrBuildJob {
+  param([string]$Stage)
+
+  try {
+    $job = Invoke-RestMethod -Method GET -Uri $jobUri -Headers $armHeaders -MaximumRedirection 0
+  }
+  catch {
+    throw "Failed to read Container App Job '$ContainerAppJobName' $Stage. $($_.Exception.Message)"
+  }
+  if (-not $job -or -not $job.PSObject.Properties['id'] -or $job.id -ine $jobId) {
+    throw "Container App Job '$ContainerAppJobName' did not match the exact ARM resource $Stage."
+  }
+  if (-not $job.properties.template.containers -or -not $job.properties.configuration) {
+    throw "Container App Job '$ContainerAppJobName' has incomplete template or registry configuration $Stage."
+  }
+  $job
 }
-catch {
-  throw "Failed to read Container App Job '$ContainerAppJobName': $($_.Exception.Message)"
+
+function Get-AcrBuildJobState {
+  param($Job)
+
+  $state = @{
+    identity = $Job.identity
+    template = $Job.properties.template
+    configuration = $Job.properties.configuration
+  } | ConvertTo-Json -Depth 100 -Compress -WarningAction Stop
+  return ,([System.Text.Json.Nodes.JsonNode]::Parse($state))
 }
-if (-not $jobPayload -or -not $jobPayload.properties.template.containers) {
-  throw "Container App Job '$ContainerAppJobName' has no container template."
-}
+
+$beforeBuild = Get-AcrBuildJobState (Get-AcrBuildJob -Stage 'before the ACR build')
 
 Write-Host "Building and pushing Maester image to ACR '$acrName'..."
 Write-Host "Image: $imageFqdn"
@@ -157,38 +180,38 @@ if ($LASTEXITCODE -ne 0 -or $imageDigest -notmatch '^sha256:[a-fA-F0-9]{64}$') {
 }
 $imageFqdn = "${acrLoginServer}/maester@$imageDigest"
 
-# Update the Container App Job to use the ACR image
+# Revalidate after the remote build and abort if the selected Job changed.
+$null = Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $TenantId
+$jobPayload = Get-AcrBuildJob -Stage 'after the ACR build'
+if (-not [System.Text.Json.Nodes.JsonNode]::DeepEquals($beforeBuild, (Get-AcrBuildJobState $jobPayload))) {
+  throw "Container App Job '$ContainerAppJobName' changed after the ACR build. The image was built, but no Job update was submitted."
+}
+
+# Use JSON Merge Patch and omit unrelated fields, including trigger and schedule.
+# The API does not document a conditional update. Serialize other edits to the
+# container and registry arrays, which JSON Merge Patch replaces as a whole.
 Write-Host "Updating Container App Job '$ContainerAppJobName' to use image '$imageFqdn'..."
 $jobPayload.properties.template.containers[0].image = $imageFqdn
+$patchProperties = @{ template = @{ containers = @($jobPayload.properties.template.containers) } }
 
 # Configure ACR registry on the job (not done during Bicep to avoid circular dependency)
 $registryEntry = @{
   server   = $acrLoginServer
   identity = 'system'
 }
-$existingRegistries = @($jobPayload.properties.configuration.registries | Where-Object { $_ -and $_.server })
+$registriesProperty = $jobPayload.properties.configuration.PSObject.Properties['registries']
+$existingRegistries = @(if ($registriesProperty) { $registriesProperty.Value | Where-Object { $_ -and $_.server } })
 $alreadyConfigured = $existingRegistries | Where-Object { $_.server -eq $acrLoginServer }
 if (-not $alreadyConfigured) {
-  $existingRegistries += $registryEntry
-  $jobPayload.properties.configuration.registries = @($existingRegistries)
-  Write-Host "Added ACR registry '$acrLoginServer' to Container App Job configuration."
+  $patchProperties.configuration = @{ registries = $existingRegistries + $registryEntry }
 }
 
-# Remove read-only properties before PUT
-$updateBody = @{
-  location   = $jobPayload.location
-  tags       = $jobPayload.tags
-  identity   = $jobPayload.identity
-  properties = $jobPayload.properties
-} | ConvertTo-Json -Depth 30 -Compress
-
-# A remote build can take minutes; never reuse its initial subscription state.
-$null = Get-AzCliSubscriptionContext -SubscriptionId $SubscriptionId -TenantId $TenantId
+$updateBody = @{ properties = $patchProperties } | ConvertTo-Json -Depth 100 -Compress -WarningAction Stop
 try {
-  Invoke-RestMethod -Method PUT -Uri "https://management.azure.com$jobPath" -Headers $armHeaders -Body $updateBody -ContentType 'application/json' | Out-Null
+  Invoke-RestMethod -Method PATCH -Uri $jobUri -Headers $armHeaders -Body $updateBody -ContentType 'application/json' -MaximumRedirection 0 | Out-Null
 }
 catch {
   throw "Failed to update Container App Job image: $($_.Exception.Message)"
 }
 
-Write-Host "Container App Job '$ContainerAppJobName' updated to image '$imageFqdn'."
+Write-Host "Submitted image '$imageFqdn' for Container App Job '$ContainerAppJobName'."
