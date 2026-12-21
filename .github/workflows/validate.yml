@@ -60,7 +60,7 @@ jobs:
           node-version: 22
       - name: Validate the offline Static Web Apps publisher contract
         shell: bash
-        run: node --test tests/SwaPublisher.test.cjs
+        run: node --test tests/SwaPublisher.test.cjs tests/SwaPublisherLifecycle.test.cjs
       - name: Exercise bootstrap failure boundaries
         shell: bash
         run: |

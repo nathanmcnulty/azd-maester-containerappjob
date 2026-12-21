@@ -30,12 +30,14 @@ The returned manifest digest identifies a staged local artifact. Review and auth
 | Owned rollback | Verify the exact older artifact and trusted ownership receipt for this site. Require the original authorization fingerprint and keep the current credential epoch. Verify the new provider deployment identity, the restored artifact and route policy. The publisher generation advances even when it serves an older artifact. |
 | Owned cleanup | Bind one created site and the approved preserved inventory digest. Confirm exact site absence and unchanged adopted and shared inventory. |
 
-`planChange` and `reconcileChange` are pure approval and readback checks. A future trusted publisher must serialize per site/environment, read current state under that lease, and persist the intent before dispatch. Retain an uncertain intent until the same operation is reconciled with authoritative evidence. An unchanged state alone does not establish nonexecution. The offline fixtures supply synthetic provider outcomes and do not register a dispatch mechanism.
+`planChange` and `reconcileChange` are pure approval and readback checks. The offline host in `offline-lifecycle.cjs` exercises them through an injected filesystem fixture. Use one caller-owned journal root for the selected qualification. The host reserves one journal per physical ARM site and flushes the intent before dispatch. An existing journal rejects every new start for that site, including a different operation ID. `reopenOfflineChange` only reconciles that intent or reads its recorded resolution. It neither dispatches nor removes the journal. An unchanged state alone does not establish nonexecution.
+
+The cleanup regression terminates the publisher process after the fake provider changes site state but before acknowledgement. A new process must verify the same operation, read exact site absence, and recompute the preserved inventory digest from separate adopted/shared inventory readback. The rollback regression prepares the bundle through the maintained PowerShell command with a fixture `azd`. Credential outcomes and deployment identities in these regressions come from the filesystem fixture. The host supplies no Azure transport or deployer activation.
 
 [Reference #128](https://github.com/nathanmcnulty/azd-reference/issues/128) completed the prototype source review. The [native acceptance checklist](https://github.com/nathanmcnulty/azd-reference/blob/d64d4d66143e1b71866fd312bdd916f6786e4958/docs/swa-viewer-native-acceptance.md) still requires preview-role-source acceptance, real audience and route proof, exact Standard/Node/FIC readback, publisher admission, live token rotation and recovery, and approved cleanup. The real Maester report adapter and actual HTML compatibility are separate. This source integration leaves those gates pending.
 
 Run the offline host fixtures with Node 22:
 
 ```sh
-node --test tests/SwaPublisher.test.cjs
+node --test tests/SwaPublisher.test.cjs tests/SwaPublisherLifecycle.test.cjs
 ```
