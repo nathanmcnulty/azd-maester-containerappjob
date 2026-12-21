@@ -7,7 +7,7 @@ reviewed 3.0.0 package. The bundled launcher accepts the switch on an
 explicit invocation. For a pre-authentication import check, pass
 `-ValidateRuntimeOnly -EnableMaester300Evidence` in that order. Running the switch with the 2.3.0 lock fails before
 authentication. The 3.0.0 candidate disables pack loading, custom suites,
-configuration drift and inline mail. It uses the existing managed-identity
+configuration drift and optional mail. It uses the existing managed-identity
 connection and publication code. The candidate receipt has its own kind,
 `MaesterContainer300Assessment`. The existing production job validator
 continues to qualify the 2.3.0 receipt.

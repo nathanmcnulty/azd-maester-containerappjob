@@ -13,7 +13,7 @@ Import-Module (Join-Path $root 'scripts/Maester.DriftInputs.psm1') -Force
 Import-Module (Join-Path $root 'scripts/Maester.DriftRun.psm1') -Force
 $source = Get-Content (Join-Path $root 'scripts/Invoke-MaesterContainerJob.ps1') -Raw
 $start = $source.IndexOf('$pesterConfig = [PesterConfiguration]@{')
-$end = $source.IndexOf('if (-not $EnableApprovedDrift', $start)
+$end = $source.IndexOf('Write-Output "Running Invoke-Maester', $start)
 $configBlock = [scriptblock]::Create($source.Substring($start, $end - $start))
 $start = $source.IndexOf('Write-Output "Running Invoke-Maester')
 $end = $source.IndexOf("Write-Output 'Invoke-Maester execution completed.'", $start)
