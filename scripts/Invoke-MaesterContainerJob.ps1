@@ -1,4 +1,4 @@
-#Requires -Version 7.6
+﻿#Requires -Version 7.6
 # Invoke-MaesterContainerJob.ps1
 # Runner script for the Container App Job. Non-ACR execution uses the verified private runtime bundle;
 # ACR execution uses the runner packaged under /opt/maester in the image.
@@ -341,13 +341,8 @@ $moduleVersions = @{}
 foreach ($package in $packageLock.packages) { $moduleVersions[[string]$package.name] = [string]$package.version }
 $requiredModules = @('Az.Accounts', 'Microsoft.Graph.Authentication', 'Pester', 'Maester', 'DnsClient-PS')
 
-if ($EnableMaester300Evidence) {
-  if (-not [StringComparer]::Ordinal.Equals($PSVersionTable.PSVersion.ToString(), '7.6.6')) {
-    throw 'assessment.v3.candidateEngineRequired'
-  }
-  if ($EnableCustomTests -or $EnableApprovedDrift -or -not [string]::IsNullOrWhiteSpace($env:MAIL_RECIPIENT)) {
-    throw 'assessment.v3.incompatibleOptions'
-  }
+$useMaester300 = [bool]$EnableMaester300Evidence -or ($moduleVersions['Maester'] -ceq '3.0.0')
+if ($useMaester300) {
   $candidatePin = @($packageLock.packages | Where-Object name -CEQ 'Maester')
   if ($candidatePin.Count -ne 1 -or $candidatePin[0].version -isnot [string] -or
       -not [StringComparer]::Ordinal.Equals($candidatePin[0].version, '3.0.0') -or
@@ -355,9 +350,12 @@ if ($EnableMaester300Evidence) {
       -not [StringComparer]::Ordinal.Equals($candidatePin[0].sha256, '56803C2BFE4091DD25F9A3E2BE5B946805DDC8794D08C24C9835B096EF663C10')) {
     throw 'assessment.v3.candidateLockRequired'
   }
-}
-elseif ($moduleVersions['Maester'] -eq '3.0.0') {
-  throw 'assessment.v3.explicitEnablementRequired'
+  if ($EnableCustomTests -or $EnableApprovedDrift -or -not [string]::IsNullOrWhiteSpace($env:MAIL_RECIPIENT)) {
+    throw 'assessment.v3.incompatibleOptions'
+  }
+  if (-not [StringComparer]::Ordinal.Equals($PSVersionTable.PSVersion.ToString(), '7.6.6')) {
+    throw 'assessment.v3.candidateEngineRequired'
+  }
 }
 
 # Read config from environment variables
@@ -461,7 +459,7 @@ try {
 catch {
 }
 
-if ($EnableMaester300Evidence) {
+if ($useMaester300) {
   $azureTenantId = (Get-AzContext -ErrorAction Stop).Tenant.Id
   $candidateTenantIds = @($tenantId, $azureTenantId, $env:AZURE_TENANT_ID)
 }
@@ -603,7 +601,7 @@ $tempRoot = $null
 $approvedDriftRun = $null
 $approvedDriftPrimaryFailure = $null
 $approvedDriftReceipt = $null
-if ($EnableMaester300Evidence) {
+if ($useMaester300) {
   $tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-300-').FullName
 }
 elseif (-not $EnableApprovedDrift -and -not $EnableCustomTests) {
@@ -613,7 +611,7 @@ elseif (-not $EnableApprovedDrift -and -not $EnableCustomTests) {
 
 $approvedDriftRun = $null
 try {
-if ($EnableMaester300Evidence) {
+if ($useMaester300) {
   $testsPath = Join-Path $tempRoot 'no-custom-tests'
   $null = New-Item -ItemType Directory -Path $testsPath -ErrorAction Stop
 }
@@ -682,7 +680,7 @@ if ($EnableCustomTests) {
 }
 
 # BEGIN What-If test preparation
-if (-not $EnableApprovedDrift -and -not $EnableMaester300Evidence) {
+if (-not $EnableApprovedDrift -and -not $useMaester300) {
   $preparedTests = Initialize-MaesterAssessmentTests -SourcePath $testsPath -DestinationPath (Join-Path $tempRoot 'maester-tests') -ErrorAction Stop
   $testsPath = $preparedTests.TestsPath
   Write-Output ('MAESTER_TEST_COMPATIBILITY_V1:' + ($preparedTests.Compatibility | ConvertTo-Json -Depth 3 -Compress))
@@ -732,12 +730,19 @@ try {
   }
   else {
     [Environment]::SetEnvironmentVariable('MAESTER_FOLDER_DRIFT', [System.Management.Automation.Language.NullString]::Value, 'Process')
-    if ($EnableMaester300Evidence) {
+    if ($useMaester300) {
       $candidateRunId = [guid]::NewGuid().ToString('D')
       $maesterInvokeParameters.Config = @{ Metadata = @{ RunId = $candidateRunId } }
       $maesterInvokeParameters.SkipPack = $true
       $maesterInvokeParameters.SkipGraphConnect = $true
       $maesterInvokeParameters.ExcludeTestId = @('MT.1060')
+      $pesterWitnessPath = Join-Path $tempRoot 'pester-engine.nunit3.xml'
+      if (Test-Path -LiteralPath $pesterWitnessPath) { throw 'assessment.v3.engineWitnessAlreadyExists' }
+      # Maester 3.0.0 replaces JUnit XML with its converted rows. NUnit3
+      # remains owned by Pester 6.2.0 and records failed discovery and setup.
+      $pesterConfig.TestResult.OutputFormat = 'NUnit3'
+      $pesterConfig.TestResult.OutputPath = $pesterWitnessPath
+      $pesterInvocationStartedAt = [datetimeoffset]::UtcNow
       $maesterOutput = @(Invoke-Maester @maesterInvokeParameters 2>&1)
     }
     elseif ($EnableCustomTests) {
@@ -780,10 +785,10 @@ if ($EnableApprovedDrift) {
   if (-not (Test-Path -LiteralPath $outputHtmlPath -PathType Leaf)) { throw 'Invoke-Maester did not generate a nonempty HTML report.' }
   Write-Output "Using generated HTML report: $outputHtmlPath"
 }
-elseif ($EnableMaester300Evidence) {
+elseif ($useMaester300) {
   $verifiedReportBytes = $null
   $assessmentEvidence = Get-Maester300AssessmentEvidence -Output $maesterOutput -RunId $candidateRunId `
-    -OutputDirectory $tempRoot -JunitPath $junitPath -ExpectedTenantIds $candidateTenantIds `
+    -OutputDirectory $tempRoot -JunitPath $junitPath -PesterWitnessPath $pesterWitnessPath -PesterInvocationStartedAt $pesterInvocationStartedAt -ExpectedTenantIds $candidateTenantIds `
     -VerifiedReportBytes ([ref]$verifiedReportBytes) -ErrorAction Stop
 }
 else {
@@ -797,7 +802,7 @@ if ($EnableCustomTests) {
 
 Write-Output "Maester run completed. Report generated successfully."
 
-$reportSource = if ($EnableMaester300Evidence) { @{ SourceBytes = $verifiedReportBytes } } else { @{ SourcePath = $outputHtmlPath } }
+$reportSource = if ($useMaester300) { @{ SourceBytes = $verifiedReportBytes } } else { @{ SourcePath = $outputHtmlPath } }
 
 # ──────────────────────────────────────────────
 # Upload results to storage
@@ -876,7 +881,7 @@ elseif (-not [string]::IsNullOrWhiteSpace($WebAppName)) {
 # JUnit remain private; no tests, tenant data, tokens or exception text are logged.
 if (-not $EnableApprovedDrift -and -not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
   $validationReceipt = [ordered]@{
-    SchemaVersion = 1; Kind = $(if ($EnableMaester300Evidence) { 'MaesterContainer300Assessment' } else { 'MaesterContainerAssessment' }); ExecutionName = $executionName
+    SchemaVersion = 1; Kind = $(if ($useMaester300) { 'MaesterContainer300Assessment' } else { 'MaesterContainerAssessment' }); ExecutionName = $executionName
     StartedAt = $assessmentStartedAt.ToString('o'); CompletedAt = [datetimeoffset]::UtcNow.ToString('o')
     Source = $evidenceSource
     Runtime = [ordered]@{ PowerShell = $PSVersionTable.PSVersion.ToString(); DotNet = [Environment]::Version.ToString(); Edition = $PSVersionTable.PSEdition; OS = 'Linux'; Architecture = 'X64'; Modules = $evidenceModules }
@@ -896,7 +901,7 @@ finally {
   if ($EnableCustomTests -and $tempRoot) {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction Stop
   }
-  if ($EnableMaester300Evidence) {
+  if ($useMaester300 -and $tempRoot) {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction Stop
   }
   if ($EnableApprovedDrift -and $null -ne $approvedDriftRun) {

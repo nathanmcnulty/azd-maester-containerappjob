@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][string]$Root,
-  [Parameter(Mandatory)][ValidateSet('WithPester','MissingPester')][string]$Scenario
+  [Parameter(Mandatory)][ValidateSet('WithPester','MissingPester')][string]$Scenario,
+  [string]$EnginePath = "$Root/engine/pwsh"
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,7 +11,7 @@ Import-Module "$PSHOME/Modules/Microsoft.PowerShell.Management/Microsoft.PowerSh
 Import-Module "$PSHOME/Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1"
 Import-Module "$PSHOME/Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1"
 $env:PSModulePath = "$Root/modules:$PSHOME/Modules"
-if ([Environment]::ProcessPath -cne "$Root/engine/pwsh" -or $PSVersionTable.PSVersion.ToString() -cne '7.6.6') {
+if ([Environment]::ProcessPath -cne $EnginePath -or $PSVersionTable.PSVersion.ToString() -cne '7.6.6') {
   throw 'Unexpected qualification engine.'
 }
 # Load the actual candidate modules once, then keep the fixture's command
@@ -41,11 +42,62 @@ function Protect-MaesterTransport {
   & (Get-Module Maester) {
     param($Attempts)
     $script:TransportAttempts = $Attempts
-    foreach ($command in 'Invoke-WebRequest','Invoke-RestMethod','Invoke-MgGraphRequest','Connect-MgGraph','Connect-AzAccount','Send-MtMail','Install-MtPack','Restore-MtPack') {
+    foreach ($command in 'Invoke-WebRequest','Invoke-RestMethod','Connect-MgGraph','Connect-AzAccount','Send-MtMail','Install-MtPack','Restore-MtPack') {
       Set-Item -Path "function:script:$command" -Value {
         $script:TransportAttempts.Add($MyInvocation.MyCommand.Name)
         throw 'Offline fixture transport forbidden.'
       }
+    }
+    Set-Item -Path 'function:script:Invoke-MgGraphRequest' -Value {
+      param([string]$Uri, [string]$OutputType)
+      if ($Uri -ceq '/v1.0/organization/22222222-3333-4444-8555-666666666666/branding/localizations/default/bannerLogo') {
+        return [pscustomobject]@{ IsSuccessStatusCode = $false }
+      }
+      $script:TransportAttempts.Add("Invoke-MgGraphRequest:$Uri")
+      throw 'Offline fixture transport forbidden.'
+    }
+    Set-Item -Path 'function:script:Test-MtConnection' -Value {
+      param([string]$Service = 'Graph', [switch]$Details)
+      if ($Details) { return [pscustomobject]@{ Graph = $true } }
+      return ($Service -ceq 'Graph')
+    }
+    Set-Item -Path 'function:script:Get-MgContext' -Value {
+      return [pscustomobject]@{ TenantId = '22222222-3333-4444-8555-666666666666'; Account = 'offline-fixture@example.invalid'; Environment = 'Global' }
+    }
+    Set-Item -Path 'function:script:Read-MtTenantContext' -Value {
+      return [pscustomobject]@{
+        TenantId         = '22222222-3333-4444-8555-666666666666'
+        TenantName       = 'Offline Fixture Tenant'
+        PrimaryDomain    = 'offline.example.invalid'
+        Account          = 'offline-fixture@example.invalid'
+        AuthType         = 'AppOnly'
+        TenantType       = 'Workforce'
+        TenantTypeSource = 'Config'
+        Cloud            = 'Commercial'
+        CloudSource      = 'Assumed'
+        Services         = [ordered]@{ Graph = $true }
+        Licenses         = [ordered]@{ State = 'Known'; ServicePlanNames = @(); ServicePlanIds = @(); SkuIds = @(); Source = 'Config' }
+        Platform         = 'Linux'
+      }
+    }
+    Set-Item -Path 'function:script:Invoke-MtGraphRequest' -Value {
+      param([string]$RelativeUri, [string]$ApiVersion)
+      if ($RelativeUri -ceq 'policies/authorizationPolicy?$select=defaultUserRolePermissions' -and $ApiVersion -ceq 'beta') {
+        return [pscustomobject]@{
+          defaultUserRolePermissions = [pscustomobject]@{
+            allowedToCreateTenants        = $false
+            allowedToCreateSecurityGroups = $false
+          }
+        }
+      }
+      if ($RelativeUri -ceq 'organization') {
+        return [pscustomobject]@{ id = '22222222-3333-4444-8555-666666666666'; displayName = 'Offline Fixture Tenant' }
+      }
+      if ($RelativeUri -ceq 'subscribedSkus') {
+        return @()
+      }
+      $script:TransportAttempts.Add("Invoke-MtGraphRequest:$RelativeUri")
+      throw "Offline fixture Graph stub only permits core authorizationPolicy query; got '$RelativeUri'."
     }
   } $transport
 }
@@ -184,25 +236,48 @@ function Invoke-Maester {
   $parameters = @{} + $PSBoundParameters
   $parameters.Path = $tests
   $parameters.ExcludeTestId = @('GATE.1002')
+  $selectedIds = @('MT.1068','MT.1069','GATE.1001','GATE.1002','GATE.1003','GATE.1004','GATE.1005','GATE.1006')
+  if ($state.Mode -ceq 'mixed-discovery') { $selectedIds += 'GATE.1007' }
+  if ($state.Mode -ceq 'no-engine') { $selectedIds = @('MT.1068','MT.1069') }
+  if ($state.Mode -ceq 'skipped-only') { $selectedIds = @('MT.1068','MT.1069','GATE.1005') }
+  $skipBuiltIn = $false
   if ($state.Mode -eq 'clean') { $parameters.ExcludeTestId += 'GATE.1004','GATE.1006' }
   if ($state.Mode -eq 'native-error') { $parameters.ExcludeTestId = @() }
-  if ($state.Mode -eq 'no-executed') { $parameters.ExcludeTestId += 'GATE.1001','GATE.1003','GATE.1004','GATE.1006' }
+  if ($state.Mode -eq 'no-executed') { $parameters.ExcludeTestId += 'MT.1068','MT.1069','GATE.1001','GATE.1003','GATE.1004','GATE.1006' }
+  if ($state.Mode -eq 'missing-core') { $skipBuiltIn = $true; $selectedIds = @() }
+  if ($state.Mode -eq 'missing-one-core') { $parameters.ExcludeTestId += 'MT.1069' }
   Protect-MaesterTransport
-  $env:MAESTER_EVIDENCE_FIXTURE_SLOW = if ($state.Mode -ceq 'stale-junit') { '1' } else { '0' }
+  $env:MAESTER_EVIDENCE_FIXTURE_SLOW = if ($state.Mode -ceq 'stale-engine') { '1' } else { '0' }
   $state.InPackage = $true
-  try { $result = Maester\Invoke-Maester @parameters -SkipBuiltIn -NoLogo -OutputMode Plain }
+  try {
+    if ($skipBuiltIn) {
+      $result = Maester\Invoke-Maester @parameters -SkipBuiltIn -NoLogo -OutputMode Plain
+    }
+    else {
+      $result = Maester\Invoke-Maester @parameters -TestId $selectedIds -NoLogo -OutputMode Plain
+    }
+  }
   finally { $state.InPackage = $false }
   $jsonPath = Join-Path $OutputFolder 'assessment.json'
   $htmlPath = Join-Path $OutputFolder 'assessment.html'
-  $junitPath = $PesterConfiguration.TestResult.OutputPath.Value
+  $pesterWitnessPath = $PesterConfiguration.TestResult.OutputPath.Value
 
   switch -Wildcard ($state.Mode) {
     'native-error' {
       $row = $result.Tests | Where-Object Id -CEQ 'GATE.1002'
-      [xml]$xml = Get-Content -LiteralPath $PesterConfiguration.TestResult.OutputPath.Value -Raw
+      $aggregateProbe = Join-Path $OutputFolder 'test-only-native-error.junit.xml'
+      & (Get-Module Maester) {
+        param($Result, $Path)
+        Export-MtTestResultXml -MaesterResults $Result -Path $Path -Format JUnitXml
+      } $result $aggregateProbe
+      [xml]$xml = Get-Content -LiteralPath $aggregateProbe -Raw
       if ($row.Result -cne 'Error' -or -not $xml.SelectSingleNode('//testcase[contains(@name,"GATE.1002:")]/skipped')) {
         throw 'Expected a typed native error projected as JUnit skipped.'
       }
+    }
+    'spoofed-core-source' {
+      $coreRow = $result.Tests | Where-Object Id -CEQ 'MT.1068'
+      $coreRow.Source = 'Custom'
     }
     'forged-count' { $result.FailedCount = 0 }
     'root-array' {
@@ -275,51 +350,45 @@ function Invoke-Maester {
       $html = $dataElement.Replace($html, '<template>$0</template>', 1)
       [IO.File]::WriteAllText($htmlPath, $html)
     }
-    'bad-junit' {
-      [xml]$xml = Get-Content -LiteralPath $junitPath -Raw
-      $xml.DocumentElement.SetAttribute('failures', '0')
-      $xml.Save($junitPath)
+    'engine-count-mismatch' {
+      [xml]$xml = Get-Content -LiteralPath $pesterWitnessPath -Raw
+      $xml.DocumentElement.SetAttribute('failed', '0')
+      $xml.Save($pesterWitnessPath)
     }
-    'junit-duration-mismatch' {
-      $xml = Get-Content -LiteralPath $junitPath -Raw
-      $caseTime = [regex]'(<testcase name="[^"]*GATE\.1003:[^"]*" classname="[^"]*" time=")([0-9.]+)(")'
-      if (-not $caseTime.IsMatch($xml) -or $caseTime.Match($xml).Groups[2].Value -ceq '654.321') {
-        throw 'Expected a different per-case duration.'
-      }
-      [IO.File]::WriteAllText($junitPath, $caseTime.Replace($xml, '${1}654.321${3}', 1))
+    'engine-case-substitution' {
+      [xml]$xml = Get-Content -LiteralPath $pesterWitnessPath -Raw
+      $case = $xml.SelectSingleNode("//test-case[@result='Passed']")
+      $case.SetAttribute('fullname', $case.GetAttribute('fullname') + ' unrelated case')
+      $xml.Save($pesterWitnessPath)
     }
-    'junit-message-mismatch' {
-      $xml = Get-Content -LiteralPath $junitPath -Raw
-      if (-not $xml.Contains('message="The test failed."')) { throw 'Expected the package failure fallback.' }
-      [IO.File]::WriteAllText($junitPath, $xml.Replace('message="The test failed."', 'message="Stale failure detail."'))
+    'engine-case-status-swap' {
+      [xml]$xml = Get-Content -LiteralPath $pesterWitnessPath -Raw
+      $xml.SelectSingleNode("//test-case[@result='Passed']").SetAttribute('result', 'Failed')
+      $xml.SelectSingleNode("//test-case[@result='Failed' and contains(@fullname,'GATE.1004')]").SetAttribute('result', 'Passed')
+      $xml.Save($pesterWitnessPath)
     }
-    'stale-junit' {
-      [xml]$previous = $state.Junit
-      [xml]$current = Get-Content -LiteralPath $junitPath -Raw
-      $oldCases = $previous.SelectNodes('//testcase')
-      $newCases = $current.SelectNodes('//testcase')
-      foreach ($attribute in 'tests','failures','skipped') {
+    'engine-suite-failure' {
+      [xml]$xml = Get-Content -LiteralPath $pesterWitnessPath -Raw
+      $suite = $xml.SelectSingleNode('//test-suite')
+      [void]$suite.AppendChild($xml.CreateElement('failure'))
+      $xml.Save($pesterWitnessPath)
+    }
+    'engine-missing' { Remove-Item -LiteralPath $pesterWitnessPath }
+    'stale-engine' {
+      [xml]$previous = $state.PesterWitness
+      [xml]$current = Get-Content -LiteralPath $pesterWitnessPath -Raw
+      foreach ($attribute in 'total','passed','failed','skipped') {
         if ($previous.DocumentElement.GetAttribute($attribute) -cne $current.DocumentElement.GetAttribute($attribute)) {
-          throw 'Expected matching JUnit counts.'
+          throw 'Expected matching engine counts.'
         }
       }
-      for ($i = 0; $i -lt $oldCases.Count; $i++) {
-        foreach ($attribute in 'name','classname') {
-          if ($oldCases[$i].GetAttribute($attribute) -cne $newCases[$i].GetAttribute($attribute)) {
-            throw 'Expected matching JUnit case names.'
-          }
-        }
-      }
-      $xpath = '//testcase[contains(@name,"GATE.1003:")]/@time'
-      if ($previous.SelectSingleNode($xpath).Value -ceq $current.SelectSingleNode($xpath).Value) {
-        throw 'Expected a stale per-case duration.'
-      }
-      [IO.File]::WriteAllText($junitPath, $state.Junit)
+      [IO.File]::WriteAllText($pesterWitnessPath, $state.PesterWitness)
     }
+    'aggregate-exists' { '<testsuites />' | Set-Content -LiteralPath (Join-Path $OutputFolder 'pester-junit.xml') }
     'error-stream' { Write-Error 'Synthetic nonterminating framework error.' }
     'policy' {
       $state.Html = Get-Content -LiteralPath $htmlPath -Raw
-      $state.Junit = Get-Content -LiteralPath $junitPath -Raw
+      $state.PesterWitness = Get-Content -LiteralPath $pesterWitnessPath -Raw
     }
     'rewrite-after-validation' {
       $state.OriginalReportPath = $htmlPath
@@ -363,7 +432,8 @@ if ($Scenario -ceq 'MissingPester') {
   }
   Import-Module "$Root/candidate/Maester.AssessmentEvidence.psm1"
   try {
-    $null = Get-Maester300AssessmentEvidence -Output $result -RunId $runId -OutputDirectory $outputDirectory -JunitPath $junit
+    $null = Get-Maester300AssessmentEvidence -Output $result -RunId $runId -OutputDirectory $outputDirectory -JunitPath $junit `
+      -PesterWitnessPath (Join-Path $outputDirectory 'pester-engine.nunit3.xml') -PesterInvocationStartedAt ([datetimeoffset]::UtcNow)
     throw 'The gate accepted missing-Pester typed evidence.'
   }
   catch {
@@ -375,24 +445,38 @@ if ($Scenario -ceq 'MissingPester') {
   $null = & $runner -EnableMaester300Evidence
   $receipt = $state.Receipt
   if ($state.Uploads.Count -ne 4 -or $receipt.Kind -cne 'MaesterContainer300Assessment' -or
-      $receipt.Assessment.Counts.PassedCount -ne 2 -or $receipt.Assessment.Counts.FailedCount -ne 1 -or
-      $receipt.Assessment.Counts.InvestigateCount -ne 1 -or $receipt.Assessment.Counts.SkippedCount -ne 1 -or $receipt.Assessment.Counts.NotRunCount -ne 1) {
-    throw 'Expected mixed policy evidence, three reports and one receipt.'
+      $receipt.Assessment.PesterEngineSha256 -cnotmatch '^[a-f0-9]{64}$' -or $receipt.Assessment.Counts.PassedCount -ne 4 -or $receipt.Assessment.Counts.FailedCount -ne 1 -or
+      $receipt.Assessment.Counts.InvestigateCount -ne 1 -or $receipt.Assessment.Counts.SkippedCount -ne 1 -or
+      $receipt.Assessment.CoreCases.'MT.1068' -cne 'Passed' -or $receipt.Assessment.CoreCases.'MT.1069' -cne 'Passed') {
+    throw 'Expected mixed policy evidence with verified core controls, three reports and one receipt.'
   }
   if ($state.PublishedHashes.Count -ne 3 -or @($state.PublishedHashes | Where-Object { $_ -ine $receipt.Assessment.ReportSha256 }).Count) {
     throw 'Published report bytes differ from the attested HTML.'
   }
-  Write-Output 'Accepted mixed Native/Pester results with policy and Investigate findings.'
+  Write-Output 'Accepted mixed Native/Pester results with core controls, policy and Investigate findings.'
+  # Also verify normal azd entry (no -EnableMaester300Evidence switch) with the pinned 3.0.0 lock.
+  $state.Mode = 'clean'
+  $state.Uploads.Clear()
+  $state.PublishedHashes.Clear()
+  $state.Receipt = $null
+  $null = & $runner
+  $counts = $state.Receipt.Assessment.Counts
+  if ($state.Uploads.Count -ne 4 -or $state.Receipt.Kind -cne 'MaesterContainer300Assessment' -or
+      $counts.PassedCount -ne 4 -or $counts.FailedCount -ne 0 -or $counts.InvestigateCount -ne 0 -or $counts.ErrorCount -ne 0 -or
+      $state.Receipt.Assessment.CoreCases.'MT.1068' -cne 'Passed' -or $state.Receipt.Assessment.CoreCases.'MT.1069' -cne 'Passed') {
+    throw 'Expected normal pinned 3.0.0 entry to publish verified clean evidence.'
+  }
+  Write-Output 'Accepted normal pinned 3.0.0 entry (without -EnableMaester300Evidence) with core controls and zero errors.'
   $state.Mode = 'clean'
   $state.Uploads.Clear()
   $state.PublishedHashes.Clear()
   $null = & $runner -EnableMaester300Evidence
   $counts = $state.Receipt.Assessment.Counts
-  if ($state.Uploads.Count -ne 4 -or $counts.PassedCount -ne 2 -or
+  if ($state.Uploads.Count -ne 4 -or $counts.PassedCount -ne 4 -or
       $counts.FailedCount -ne 0 -or $counts.InvestigateCount -ne 0 -or $counts.ErrorCount -ne 0) {
     throw 'Expected a clean publication with executed passes.'
   }
-  Write-Output 'Accepted a clean run with two passes and zero Failed, Investigate or Error rows.'
+  Write-Output 'Accepted a clean run with core controls, four passes and zero Failed, Investigate or Error rows.'
   $state.Mode = 'rewrite-after-validation'
   $state.Uploads.Clear()
   $state.PublishedHashes.Clear()
@@ -444,13 +528,36 @@ if ($Scenario -ceq 'MissingPester') {
     'html-stale-first-case-space' = 'htmlMismatch'
     'html-stale-first-duplicate-attribute' = 'htmlMismatch'
     'html-inert-slot' = 'htmlMismatch'
-    'bad-junit' = 'junitMismatch'
-    'junit-duration-mismatch' = 'junitMismatch'
-    'junit-message-mismatch' = 'junitMismatch'
-    'stale-junit' = 'junitMismatch'
+    'engine-missing' = 'invalidEngineWitness'
+    'stale-engine' = 'engineWitnessOutsideInvocation'
+    'aggregate-exists' = 'junitAlreadyExists'
     'error-stream' = 'unexpectedOutput'
     'no-executed' = 'noExecutedControls'
+    'missing-core' = 'coreNotExecuted'
+    'missing-one-core' = 'coreNotExecuted'
+    'spoofed-core-source' = 'coreNotExecuted'
   }
   foreach ($mode in $cases.Keys) { Assert-Rejected $mode "assessment.v3.$($cases[$mode])" }
+  Assert-Rejected 'engine-count-mismatch' 'assessment.pesterEngineCountMismatch'
+  Assert-Rejected 'engine-suite-failure' 'assessment.pesterEngineFailure'
+  Assert-Rejected 'no-engine' 'assessment.pesterEngineNoExecutedCases'
+  Assert-Rejected 'skipped-only' 'assessment.pesterEngineNoExecutedCases'
+  Assert-Rejected 'engine-case-substitution' 'assessment.pesterEngineMembershipMismatch'
+  Assert-Rejected 'engine-case-status-swap' 'assessment.pesterEngineMembershipMismatch'
+  $brokenSuite = Join-Path $tests 'Custom/BrokenDiscovery.Tests.ps1'
+  @'
+throw [IO.IOException]::new("Synthetic discovery container failure.")
+Describe 'Failed discovery' {
+  It 'GATE.1007: Unreachable fixture test' { $true | Should -BeTrue }
+}
+'@ | Set-Content -LiteralPath $brokenSuite
+  try { Assert-Rejected 'mixed-discovery' 'assessment.pesterEngineFailure' }
+  finally { Remove-Item -LiteralPath $brokenSuite }
+  $state.Mode = 'policy'
+  $state.Uploads.Clear()
+  $null = & $runner -EnableMaester300Evidence
+  if ($state.Uploads.Count -ne 4 -or $state.Receipt.Assessment.PesterEngineSha256 -cnotmatch '^[a-f0-9]{64}$') {
+    throw 'A fresh invocation after failed discovery must accept the genuine policy finding.'
+  }
 }
 if ($transport.Count) { throw "Unexpected Maester transport: $($transport -join ', ')" }

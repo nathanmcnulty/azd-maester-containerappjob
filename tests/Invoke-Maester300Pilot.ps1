@@ -18,9 +18,18 @@ try {
   Copy-Item -LiteralPath "$project/scripts" -Destination $candidate -Recurse
   $lock = Get-Content -LiteralPath "$project/runtime-packages.lock.json" -Raw | ConvertFrom-Json
   $maester = @($lock.packages | Where-Object name -CEQ 'Maester')
-  if ($maester.Count -ne 1 -or $maester[0].version -cne '2.3.0') { throw 'Expected the reviewed production rollback pin 2.3.0.' }
-  $maester[0].version = '3.0.0'
-  $maester[0].sha256 = '56803C2BFE4091DD25F9A3E2BE5B946805DDC8794D08C24C9835B096EF663C10'
+  $expected300Sha = '56803C2BFE4091DD25F9A3E2BE5B946805DDC8794D08C24C9835B096EF663C10'
+  if ($maester.Count -ne 1) { throw 'Expected a single Maester entry in runtime-packages.lock.json.' }
+  if ($maester[0].version -ceq '3.0.0') {
+    if ($maester[0].sha256 -cne $expected300Sha) { throw 'Unexpected Maester 3.0.0 package digest in runtime-packages.lock.json.' }
+  }
+  elseif ($maester[0].version -ceq '2.3.0') {
+    $maester[0].version = '3.0.0'
+    $maester[0].sha256 = $expected300Sha
+  }
+  else {
+    throw "Expected Maester 3.0.0 candidate pin or 2.3.0 rollback pin; found '$($maester[0].version)'."
+  }
   $lock | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$candidate/runtime-packages.lock.json"
 
   $archive = Join-Path $PackageDirectory 'powershell-7.6.6-linux-x64.tar.gz'

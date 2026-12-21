@@ -1,16 +1,18 @@
 # Maester 3.0.0 Container Apps Job evidence gate
 
-The checked-in lock and deployment entry points select Maester 2.3.0. The
-3.0.0 branch requires the explicit runner switch `-EnableMaester300Evidence`
-and a separately staged lock and immutable runtime containing the exact
-reviewed 3.0.0 package. The bundled launcher accepts the switch on an
-explicit invocation. For a pre-authentication import check, pass
-`-ValidateRuntimeOnly -EnableMaester300Evidence` in that order. Running the switch with the 2.3.0 lock fails before
-authentication. The 3.0.0 candidate disables pack loading, custom suites,
-configuration drift and optional mail. It uses the existing managed-identity
-connection and publication code. The candidate receipt has its own kind,
-`MaesterContainer300Assessment`. The existing production job validator
-continues to qualify the 2.3.0 receipt.
+The checked-in `runtime-packages.lock.json` pins **Maester `3.0.0`** (`56803C2BFE4091DD25F9A3E2BE5B946805DDC8794D08C24C9835B096EF663C10`),
+so normal ACR and non-ACR entry points select the 3.0.0 evidence-gated path automatically without manual switches.
+The explicit runner switch `-EnableMaester300Evidence` remains supported and fails closed before authentication if
+invoked against a `2.3.0` lock. For a pre-authentication import check, pass `-ValidateRuntimeOnly` (or
+`-ValidateRuntimeOnly -EnableMaester300Evidence` in that order). The 3.0.0 candidate disables pack loading,
+custom suites, configuration drift, and optional mail; incompatible `2.3.0` configurations (`MAIL_RECIPIENT`,
+`INCLUDE_MAIL_SEND=true`, custom tests, or approved drift) are blocked before ARM provisioning, consent planning,
+image build, validation, and runtime authentication (`scripts/Maester-RuntimeCompatibility.psm1`). Existing
+deployments requiring those features must retain or roll back `Maester` in `runtime-packages.lock.json` to `2.3.0`
+(`95F720822D04271F5E15F4665BC017111DC72E17B97E5D0525CB4EC2FF5BD0B0`). The candidate uses the existing
+managed-identity connection and publication code, emits receipt kind `MaesterContainer300Assessment` (including
+verified native core controls `MT.1068` and `MT.1069` from `Source = 'Maester'`), and `scripts/Invoke-JobValidation.ps1`
+validates `MaesterContainer300Assessment` when `3.0.0` is locked or `MaesterContainerAssessment` when `2.3.0` is locked.
 
 The gate follows the typed row and counter reconciliation from Function App
 #51 and the JUnit projection exercised in Azure DevOps #46. The runner passes an
@@ -20,8 +22,15 @@ output paths. It reconciles all seven counters against the rows. A tenant
 must agree with any recorded Maester tenant context and with the available
 Graph, Azure and explicit `AZURE_TENANT_ID` context.
 
-The gate compares the JSON, HTML and JUnit bytes against the pinned 3.0.0
-exports of that same result. The unredacted single-tenant report uses a
+Pester produces a raw NUnit3 witness in the new private run directory. The
+gate binds its times to the invocation and reconciles each raw Pester case by
+assembly path, expanded test name, and disposition. It requires an executed
+pass or policy assertion, rejects failed suites before publication, and records
+the witness SHA-256. A native-only, skipped-only, or excluded-only run cannot
+qualify under this mixed profile. Maester's combined
+JUnit export is generated only after the raw witness passes because converted
+rows can omit failed discovery. The gate compares JSON and HTML bytes against
+the pinned 3.0.0 exports of the same result. The unredacted single-tenant report uses a
 digest-pinned template with exactly one data element. Maester substitutes a
 Base64 gzip payload at that element, and the renderer reads its text with
 `getElementById`. Byte agreement binds the renderer and the complete payload
@@ -51,7 +60,9 @@ The fixture runs the verified PowerShell 7.6.6 binary and the Maester 3.0.0
 package with controlled native and Pester cases. It intercepts authentication
 and publication, checks the runner's approved invocation inputs and exercises
 the same gate and publication boundary used by the candidate. It checks
-both a mixed run and a clean run with executed passes. Stale and altered
+both a mixed run and a clean run with executed passes. It checks that a skipped-only
+run and count-preserving substitutions of case names or dispositions block
+publication. Stale and altered
 artifacts, including an earlier duplicate data element and JUnit with
 matching case names and counts, must produce zero uploads. For the mixed
 run, the archived, latest and web report bytes must match the receipt's HTML
@@ -69,7 +80,8 @@ digest. This change can be reviewed and run independently of merging #68.
   qualify activation and pull from the actual native job host.
 - **Native assessment and publication.** In a separately authorized manual
   run with private test destinations, verify a real execution's catalog
-  coverage, managed identity, required application roles, optional workload
+  coverage against expected native instance IDs and executed dispositions,
+  managed identity, required application roles, optional workload
   connections, artifact readback and candidate receipt consumer. Review the
   full 3.0.0 coverage and permission delta before changing any grants.
 - **Rollback.** Record the verified 2.3.0 image and bundle digests and their

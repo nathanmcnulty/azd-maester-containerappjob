@@ -48,7 +48,11 @@ function Get-MaesterInfrastructureEnvironment {
   finally { Pop-Location }
   if ($exitCode -ne 0 -or [string]::IsNullOrWhiteSpace(($json -join ''))) { throw 'Could not read the explicitly selected azd environment.' }
   $values = ($json -join "`n") | ConvertFrom-Json -AsHashtable -ErrorAction Stop
-  if ($values -isnot [Collections.IDictionary] -or $values['AZURE_ENV_NAME'] -cne $EnvironmentName) { throw 'The selected azd environment identity does not match.' }
+  if ($values -isnot [Collections.IDictionary] -or -not $values.Contains('AZURE_ENV_NAME') -or
+      $values['AZURE_ENV_NAME'] -isnot [string] -or
+      -not [string]::Equals($values['AZURE_ENV_NAME'], $EnvironmentName, [StringComparison]::Ordinal)) {
+    throw 'The selected azd environment identity does not match.'
+  }
   return $values
 }
 
@@ -76,8 +80,12 @@ function Resolve-MaesterInfrastructureContext {
   $selectedGroup = [string]$values['AZURE_RESOURCE_GROUP']
   if ([string]::IsNullOrWhiteSpace($selectedGroup)) { $selectedGroup = "rg-$EnvironmentName" }
   if ($selectedGroup -cnotmatch '^[A-Za-z0-9_().-]{1,90}$' -or $selectedGroup.EndsWith('.')) { throw 'The selected resource-group name is invalid.' }
+  $ambientEnvironment = [Environment]::GetEnvironmentVariable('AZURE_ENV_NAME')
+  if ($ambientEnvironment -and -not [string]::Equals($ambientEnvironment, $EnvironmentName, [StringComparison]::Ordinal)) {
+    throw 'The process AZURE_ENV_NAME differs from the selected azd environment.'
+  }
   foreach ($pair in @(
-    @('AZURE_ENV_NAME', $EnvironmentName), @('AZURE_TENANT_ID', $values['AZURE_TENANT_ID']),
+    @('AZURE_TENANT_ID', $values['AZURE_TENANT_ID']),
     @('AZURE_SUBSCRIPTION_ID', $values['AZURE_SUBSCRIPTION_ID']), @('AZURE_RESOURCE_GROUP', $selectedGroup))) {
     $ambient = [Environment]::GetEnvironmentVariable($pair[0])
     if ($ambient -and $ambient -ine $pair[1]) { throw "The process $($pair[0]) differs from the selected azd environment." }
@@ -133,7 +141,13 @@ function Assert-MaesterInfrastructureReceipt {
       $Receipt.ownershipId -cnotmatch '^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$' -or
       $Receipt.sourceHash -cnotmatch '^[0-9a-f]{64}$' -or $Receipt.createdAt -isnot [string]) { throw 'Infrastructure ownership proof is malformed or incomplete.' }
   Assert-MaesterInfrastructureFields $Receipt.binding @('environmentName', 'solutionName', 'tenantId', 'subscriptionId', 'resourceGroupId')
-  foreach ($key in $Context.binding.Keys) { if ($Receipt.binding[$key] -ine $Context.binding[$key]) { throw 'Infrastructure receipt target binding differs from the selected environment.' } }
+  foreach ($key in $Context.binding.Keys) {
+    $comparison = if ($key -ceq 'environmentName') { [StringComparison]::Ordinal } else { [StringComparison]::OrdinalIgnoreCase }
+    if ($Receipt.binding[$key] -isnot [string] -or
+        -not [string]::Equals($Receipt.binding[$key], [string]$Context.binding[$key], $comparison)) {
+      throw 'Infrastructure receipt target binding differs from the selected environment.'
+    }
+  }
   foreach ($field in @('resourceIds', 'lockIds')) {
     if ($Receipt[$field] -isnot [Collections.IList] -or $Receipt[$field].Count -gt 256) { throw 'Infrastructure receipt inventory is invalid.' }
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
