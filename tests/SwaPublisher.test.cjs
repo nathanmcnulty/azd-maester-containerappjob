@@ -202,7 +202,7 @@ test('the actual azd-bound preparation command writes only an approved local art
   const approvalBytes = jsonBytes(options.approval);
   fs.writeFileSync(approvalPath, approvalBytes);
   fs.writeFileSync(projectionPath, options.projectionBytes);
-  fs.writeFileSync(path.join(root, 'azd'), '#!/bin/sh\n[ "$1:$2" = "env:get-values" ] || exit 3\nprintf "%s\\n" "$CAJ_SWA_FIXTURE_VALUES"\n', { mode: 0o700 });
+  fs.writeFileSync(path.join(root, 'azd'), '#!/bin/sh\n[ "$1:$2" = "env:get-values" ] || exit 3\nif [ "$3" = -e ]; then printf "%s\\n" "$CAJ_SWA_SELECTED_VALUES"; else printf "%s\\n" "$CAJ_SWA_DEFAULT_VALUES"; fi\n', { mode: 0o700 });
 
   const script = path.resolve(__dirname, '../publisher/Prepare-MaesterSwaArtifact.ps1');
   const selected = {
@@ -212,14 +212,14 @@ test('the actual azd-bound preparation command writes only an approved local art
     AZURE_RESOURCE_GROUP: 'rg-fixture',
     INCLUDE_STATIC_WEB_APP: 'true',
   };
-  function run(values, approvalSha256 = sha256(approvalBytes)) {
+  function run(values, approvalSha256 = sha256(approvalBytes), defaultValues = values) {
     return spawnSync('pwsh', ['-NoProfile', '-File', script,
       '-EnvironmentName', host.environmentName, '-TenantId', host.tenantId, '-SubscriptionId', host.subscriptionId,
       '-ResourceGroupName', 'rg-fixture', '-ApprovalPath', approvalPath, '-ApprovalSha256', approvalSha256,
       '-ProjectionPath', projectionPath, '-OutputDirectory', outputPath], {
       encoding: 'utf8',
       env: { ...process.env, AZURE_ENV_NAME: host.environmentName, PATH: root + path.delimiter + process.env.PATH,
-        CAJ_SWA_FIXTURE_VALUES: JSON.stringify(values) },
+        CAJ_SWA_SELECTED_VALUES: JSON.stringify(values), CAJ_SWA_DEFAULT_VALUES: JSON.stringify(defaultValues) },
     });
   }
 
@@ -234,6 +234,18 @@ test('the actual azd-bound preparation command writes only an approved local art
     assert.ifError(denied.error);
     assert.notEqual(denied.status, 0);
     assert.equal(fs.existsSync(outputPath), false);
+  }
+
+  for (const field of ['AZURE_ENV_NAME', 'AZURE_SUBSCRIPTION_ID', 'AZURE_TENANT_ID']) {
+    for (const value of [[], [selected[field]], false, undefined, 'wrong-binding']) {
+      const invalid = { ...selected, [field]: value };
+      for (const [label, scoped, defaults] of [['selected', invalid, selected], ['default', selected, invalid]]) {
+        const attempt = run(scoped, undefined, defaults);
+        assert.ifError(attempt.error);
+        assert.notEqual(attempt.status, 0, `${label} ${field} accepted ${JSON.stringify(value)}`);
+        assert.equal(fs.existsSync(outputPath), false);
+      }
+    }
   }
 
   const accepted = run({ ...selected, UNUSED_SECRET: 'fixture-unused-secret' });

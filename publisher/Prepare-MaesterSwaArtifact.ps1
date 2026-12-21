@@ -26,10 +26,10 @@ $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFrom
 
 Push-Location -LiteralPath $projectRoot
 try {
-    $values = Get-MaesterDeploymentValues -EnvironmentName $EnvironmentName -SubscriptionId $SubscriptionId.ToString() -ResourceGroupName $ResourceGroupName
-    if ($values['AZURE_TENANT_ID'] -isnot [string] -or $values['AZURE_TENANT_ID'] -ine $TenantId.ToString() -or
-        $values['AZURE_ENV_NAME'] -cne $EnvironmentName) {
-        throw 'The selected azd environment does not match the expected publisher tenant and environment.'
+    $values = Get-MaesterDeploymentValues -EnvironmentName $EnvironmentName -SubscriptionId $SubscriptionId.ToString() `
+        -ResourceGroupName $ResourceGroupName -TenantId $TenantId.ToString()
+    if ($values['AZURE_ENV_NAME'] -isnot [string] -or $values['AZURE_ENV_NAME'] -cne $EnvironmentName) {
+        throw 'The selected azd environment does not match the canonical publisher environment name.'
     }
 
     $selection = @{}
