@@ -144,6 +144,36 @@ transport/retention, rollback or live collection is qualified by this local
 adapter or its fixtures. A second real host integration is required before
 extracting a shared adapter into `azd-reference`.
 
+## Offline staging entry point
+
+`scripts/validation/Test-ApprovedDriftStaging.ps1` exercises the maintained
+staging helper with synthetic data in an isolated qualification checkout.
+Pass an absolute path to the extracted six-file fixture, the expected
+target and run fields, and both manifest hashes from a separately reviewed
+record. The helper compares the current manifest hash against the same
+bytes it parses, before materializing inputs. Each manifest commits to
+the files it describes. The command uses the real process clock and the
+ordinary 30-minute freshness limit.
+
+```powershell
+./scripts/validation/Test-ApprovedDriftStaging.ps1 -EnableApprovedDriftStaging `
+  -InputRoot $syntheticInputRoot -ExpectedBaselineManifestSha256 $reviewedBaselineSha256 `
+  -ExpectedCurrentManifestSha256 $reviewedCurrentSha256 -TenantId $fixtureTenant `
+  -Environment $fixtureEnvironment -RunId $fixtureRunId -ProducerId $producer `
+  -ProducerRevision $reviewedProducerCommit
+```
+
+The returned receipt records both manifest hashes, the run ID and case
+count after the owned stage is removed. It authorizes no dispatch.
+Validation uses a fresh private directory. Treat ownership of the input
+directory and provenance of the expected digests as caller prerequisites.
+The stock launcher continues to reject drift arguments. The qualification
+command has no registered hook, deployment packaging, runner invocation
+or provider transport. Native delivery still needs a separately reviewed
+entrypoint and independent private readback of both the full latest HTML
+and the compressed archive, with rollback, retention and removal of each
+destination.
+
 ## Manual CLI opt-in
 
 The runner accepts these explicit arguments in addition to `-EnableApprovedDrift`:

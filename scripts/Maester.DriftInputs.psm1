@@ -146,7 +146,8 @@ function Initialize-MaesterDriftInput {
         [Parameter(Mandatory)][string]$ProducerId,
         [Parameter(Mandatory)][string]$ProducerRevision,
         [ValidateRange(1,60)][int]$MaxAgeMinutes = 30,
-        [datetimeoffset]$Now = [datetimeoffset]::UtcNow
+        [datetimeoffset]$Now = [datetimeoffset]::UtcNow,
+        [string]$ExpectedCurrentManifestSha256
     )
     $ErrorActionPreference = 'Stop'
     $stage = $null
@@ -170,6 +171,10 @@ function Initialize-MaesterDriftInput {
         $baseline = Read-DriftJson (Join-Path $root 'baseline-manifest.json') ([ref]$total)
         if ($baseline.Hash -cne $ExpectedBaselineManifestSha256) { throw 'drift.baselineApprovalMismatch' }
         $current = Read-DriftJson (Join-Path $root 'current-manifest.json') ([ref]$total)
+        if ($PSBoundParameters.ContainsKey('ExpectedCurrentManifestSha256')) {
+            Assert-DriftDigest $ExpectedCurrentManifestSha256
+            if ($current.Hash -cne $ExpectedCurrentManifestSha256) { throw 'drift.currentApprovalMismatch' }
+        }
         $b = $baseline.Value; $c = $current.Value
         Assert-DriftShape $b @('schemaVersion','tenantId','environment','host','revision','approvalReference','normalizationRevision','cases')
         Assert-DriftShape $c @('schemaVersion','tenantId','environment','host','runId','baselineManifestSha256','producerId','producerRevision','normalizationRevision','capturedAt','cases')
