@@ -12,11 +12,13 @@ case "$#:${1:-}" in
     ;;
   5:-EnableCaddyViewerProjection)
     [ "$mode" = acr ] && [ "$2" = '-CaddyViewerTenantId' ] && [ "$4" = '-CaddyViewerEnvironment' ] || exit 2
+    hex='[0-9a-f]'
+    hex4=$hex$hex$hex$hex
     case "$3" in
-      ????????-????-????-????-????????????) ;;
+      00000000-0000-0000-0000-000000000000) exit 2 ;;
+      $hex4$hex4-$hex4-$hex4-$hex4-$hex4$hex4$hex4) ;;
       *) exit 2 ;;
     esac
-    case "$3" in *[!0-9a-f-]*|00000000-0000-0000-0000-000000000000) exit 2 ;; esac
     [ "${#5}" -le 64 ] || exit 2
     case "$5" in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9._-]*) exit 2 ;; esac
     ;;

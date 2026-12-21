@@ -25,9 +25,9 @@ Invoke-Pester -Path ./viewer/tests -CI
 
 ## Projection container and private foundation receipt
 
-Run `scripts/Write-MaesterCaddyStageReceipt.ps1 -Phase Initialize` against the exact subscription, tenant, group and storage account. Pick a new private receipt path. The script performs a create-only Blob request and records HTTP 201 with an ownership marker, or records the existing verified private container as adopted. Supply the returned `DeploymentName` to the reviewed private stage deployment and retain its what-if result. Run `-Phase Record` with the same receipt and target after that deployment succeeds.
+Run `scripts/Write-MaesterCaddyStageReceipt.ps1 -Phase Initialize` against the exact subscription, tenant, group and storage account. Supply the intended publisher job and principal, environment, verified worker and Caddy digest references and replica count, and pick a new private receipt path. The script performs a create-only Blob request and records HTTP 201 with an ownership marker, or records the existing verified private container as adopted. Supply the returned `DeploymentName` to the reviewed private stage deployment and retain its what-if result. Run `-Phase Record` with the same receipt and target after that deployment succeeds.
 
-The receipt records the exact publisher and reader role IDs, app and identity, and their deployment-operation status. If Azure does not confirm creation, the receipt records the resource as unproven. Cleanup requires fresh readback and ownership evidence. Preserve adopted or unproven objects. A partially completed receipt is a reconciliation record, so inspect it and the exact target before retrying.
+The receipt records the exact publisher and reader role IDs, app and identity, and their deployment-operation status after matching the initial parameters and proving the nested deployment was part of the selected parent. If Azure does not confirm creation, the receipt records the resource as unproven. Cleanup requires fresh readback and ownership evidence. Preserve adopted or unproven objects. A partially completed receipt is a reconciliation record, so inspect it and the exact target before retrying.
 
 ## Pilot activation
 

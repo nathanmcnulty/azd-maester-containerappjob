@@ -19,3 +19,8 @@ for mode in acr nonacr; do
     test "$status" -eq 2
     test "$output" != viewer-arguments-forwarded
 done
+status=0
+output=$(run /bin/sh /opt/maester/Start-MaesterContainerJob.sh acr -EnableCaddyViewerProjection \
+    -CaddyViewerTenantId 111-1111-1111-4111-8111-111111111111 -CaddyViewerEnvironment fixture-1 2>&1) || status=$?
+test "$status" -eq 2
+test -z "$output"

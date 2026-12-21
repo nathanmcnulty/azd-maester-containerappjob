@@ -6,12 +6,20 @@ param(
     [Parameter(Mandatory)][guid]$TenantId,
     [Parameter(Mandatory)][ValidatePattern('\A[A-Za-z0-9][A-Za-z0-9_.()-]{0,89}\z')][string]$ResourceGroupName,
     [Parameter(Mandatory)][ValidatePattern('\A[a-z0-9]{3,24}\z')][string]$StorageAccountName,
+    [Parameter(Mandatory)][ValidatePattern('\A[a-z0-9][a-z0-9-]{0,31}\z')][string]$PublisherJobName,
+    [Parameter(Mandatory)][guid]$ExpectedPublisherPrincipalId,
+    [Parameter(Mandatory)][ValidatePattern('\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z')][string]$EnvironmentName,
+    [Parameter(Mandatory)][ValidatePattern('\A(?:mcr\.microsoft\.com|docker\.io|ghcr\.io)/[a-z0-9/._-]+@sha256:[0-9a-f]{64}\z')][string]$WorkerImage,
+    [Parameter(Mandatory)][ValidatePattern('\A(?:mcr\.microsoft\.com|docker\.io|ghcr\.io)/[a-z0-9/._-]+@sha256:[0-9a-f]{64}\z')][string]$CaddyImage,
+    [ValidateRange(1, 3)][int]$ReplicaFloor = 1,
     [Parameter(Mandatory)][string]$ReceiptPath
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-if ($SubscriptionId -eq [guid]::Empty -or $TenantId -eq [guid]::Empty) { throw 'Explicit subscription and tenant are required.' }
+if ($SubscriptionId -eq [guid]::Empty -or $TenantId -eq [guid]::Empty -or $ExpectedPublisherPrincipalId -eq [guid]::Empty) {
+    throw 'Explicit subscription, tenant and expected publisher principal are required.'
+}
 
 Import-Module (Join-Path $PSScriptRoot 'vendor/Azd.MaesterHooks/Maester-SetupHelpers.psm1') -Force
 $armToken = Get-AzCliAccessToken -Resource 'https://management.azure.com/' -SubscriptionId $SubscriptionId -TenantId $TenantId
@@ -21,6 +29,12 @@ $subscriptionPath = "/subscriptions/$SubscriptionId"
 $groupPath = "$subscriptionPath/resourceGroups/$ResourceGroupName"
 $storagePath = "$groupPath/providers/Microsoft.Storage/storageAccounts/$StorageAccountName"
 $projectionPath = "$storagePath/blobServices/default/containers/viewer-projection"
+$jobPath = "$groupPath/providers/Microsoft.App/jobs/$PublisherJobName"
+$intendedParameters = [ordered]@{
+    publisherJobName = $PublisherJobName; expectedPublisherPrincipalId = $ExpectedPublisherPrincipalId.ToString()
+    tenantId = $TenantId.ToString(); storageAccountName = $StorageAccountName; environmentName = $EnvironmentName
+    workerImage = $WorkerImage; caddyImage = $CaddyImage; replicaFloor = $ReplicaFloor
+}
 
 function Read-ViewerArm {
     param([string]$Path)
@@ -35,6 +49,15 @@ function Assert-ViewerStageTarget {
     $storage = Read-ViewerArm "${storagePath}?api-version=2023-05-01"
     if ($storage.id -ine $storagePath -or $storage.properties.allowSharedKeyAccess -ne $false -or $storage.properties.allowBlobPublicAccess -ne $false) {
         throw 'Expected the exact private keyless storage account.'
+    }
+}
+
+function Assert-ViewerDeploymentParameters {
+    param($Parameters, [System.Collections.IDictionary]$Expected)
+    foreach ($key in $Expected.Keys) {
+        if (-not $Parameters.PSObject.Properties[$key] -or $Parameters.$key.value -cne $Expected[$key]) {
+            throw "Viewer deployment parameters differ from the receipt binding: $key."
+        }
     }
 }
 
@@ -61,6 +84,7 @@ try {
         Add-ViewerStageEvent ([ordered]@{
             kind = 'Binding'; subscriptionId = $SubscriptionId.ToString(); tenantId = $TenantId.ToString()
             storageId = $storagePath; projectionId = $projectionPath; marker = $owner; deploymentName = $deploymentName
+            parameters = $intendedParameters
         })
         $storageToken = Get-AzCliAccessToken -Resource 'https://storage.azure.com/' -SubscriptionId $SubscriptionId -TenantId $TenantId
         if (-not $storageToken) { throw 'Could not acquire an exact Azure Storage token.' }
@@ -99,8 +123,16 @@ try {
     if ($events.Count -ne 2 -or $events[0].kind -cne 'Binding' -or $events[1].kind -cne 'ProjectionContainer' -or
         $events[0].tenantId -cne $TenantId.ToString() -or $events[0].storageId -ine $storagePath -or
         $events[0].projectionId -ine $projectionPath -or $events[1].id -ine $projectionPath -or
-        $events[0].deploymentName -cnotmatch '\Amaester-viewer-[0-9a-f]{32}\z') {
+        $events[0].deploymentName -cnotmatch '\Amaester-viewer-[0-9a-f]{32}\z' -or
+        $events[0].marker -cne $events[0].deploymentName.Substring('maester-viewer-'.Length) -or
+        -not (($events[1].statusCode -eq 201 -and $events[1].ownership -ceq 'Created') -or
+              ($events[1].statusCode -eq 409 -and $events[1].ownership -ceq 'Adopted'))) {
         throw 'Projection receipt is unresolved or belongs to a different target.'
+    }
+    foreach ($key in $intendedParameters.Keys) {
+        if ($events[0].parameters[$key] -cne $intendedParameters[$key]) {
+            throw "Record inputs differ from the initial viewer receipt binding: $key."
+        }
     }
     $container = Read-ViewerArm "${projectionPath}?api-version=2023-05-01"
     if ($container.id -ine $projectionPath -or $container.properties.publicAccess -cne 'None' -or
@@ -112,6 +144,7 @@ try {
     if ($deployment.id -ine $deploymentPath -or $deployment.properties.provisioningState -cne 'Succeeded') {
         throw 'The exact private foundation deployment has not succeeded.'
     }
+    Assert-ViewerDeploymentParameters -Parameters $deployment.properties.parameters -Expected $intendedParameters
     $outputs = $deployment.properties.outputs
     $nestedName = $outputs.viewerDeploymentName.value
     if ($outputs.projectionContainerId.value -ine $projectionPath -or $nestedName -cnotmatch '\Amaester-private-viewer-[0-9a-z]+\z') {
@@ -136,10 +169,33 @@ try {
         }
     }
     $nestedPath = "$groupPath/providers/Microsoft.Resources/deployments/$nestedName"
-    $operationSets = @(
-        (Read-ViewerArm "$deploymentPath/operations?api-version=2025-04-01")
-        (Read-ViewerArm "$nestedPath/operations?api-version=2025-04-01")
-    )
+    $parentOperations = Read-ViewerArm "$deploymentPath/operations?api-version=2025-04-01"
+    $linkedOperation = @($parentOperations.value.properties | Where-Object {
+        $_.PSObject.Properties['targetResource'] -and $_.targetResource.id -ieq $nestedPath -and
+        $_.targetResource.resourceType -ieq 'Microsoft.Resources/deployments' -and $_.provisioningState -ceq 'Succeeded'
+    })
+    if ($linkedOperation.Count -ne 1) { throw 'Could not link the private viewer deployment to a succeeded parent operation.' }
+
+    $child = Read-ViewerArm "${nestedPath}?api-version=2025-04-01"
+    if ($child.id -ine $nestedPath -or $child.properties.provisioningState -cne 'Succeeded' -or
+        $child.properties.outputs.viewerAppResourceId.value -ine $ids.ViewerApp -or
+        $child.properties.outputs.viewerIdentityResourceId.value -ine $ids.ViewerIdentity -or
+        $child.properties.outputs.projectionContainerResourceId.value -ine $projectionPath) {
+        throw 'Private viewer child deployment differs from the parent receipt outputs.'
+    }
+    $publisher = Read-ViewerArm "${jobPath}?api-version=2024-03-01"
+    if ($publisher.id -ine $jobPath -or $publisher.identity.type -cne 'SystemAssigned' -or
+        $publisher.identity.principalId -ine $ExpectedPublisherPrincipalId.ToString() -or $publisher.identity.tenantId -ine $TenantId.ToString()) {
+        throw 'The exact publisher job identity no longer matches the receipt.'
+    }
+    $childParameters = [ordered]@{
+        managedEnvironmentResourceId = $publisher.properties.environmentId; location = $publisher.location
+        storageAccountName = $StorageAccountName; storageAccountResourceId = $storagePath
+        projectionContainerName = 'viewer-projection'; tenantId = $TenantId.ToString(); environmentName = $EnvironmentName
+        workerImage = $WorkerImage; caddyImage = $CaddyImage; replicaFloor = $ReplicaFloor
+    }
+    Assert-ViewerDeploymentParameters -Parameters $child.properties.parameters -Expected $childParameters
+    $operationSets = @($parentOperations; (Read-ViewerArm "$nestedPath/operations?api-version=2025-04-01"))
     foreach ($set in $operationSets) {
         if ($set.PSObject.Properties['nextLink'] -and $set.nextLink) { throw 'Deployment operations are incomplete.' }
     }

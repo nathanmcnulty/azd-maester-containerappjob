@@ -14,6 +14,11 @@ Describe 'Private viewer stage ownership receipt' {
       TenantId = '22222222-2222-4222-8222-222222222222'
       ResourceGroupName = 'rg-viewer-fixture'
       StorageAccountName = 'viewerstorage'
+      PublisherJobName = 'fixture-job'
+      ExpectedPublisherPrincipalId = '55555555-5555-4555-8555-555555555555'
+      EnvironmentName = 'fixture-1'
+      WorkerImage = 'ghcr.io/fixture/worker@sha256:' + ('a' * 64)
+      CaddyImage = 'ghcr.io/fixture/caddy@sha256:' + ('b' * 64)
       ReceiptPath = Join-Path $TestDrive "viewer-$([guid]::NewGuid().ToString('N')).jsonl"
     }
     $global:MaesterViewerReceiptFixture.group = "/subscriptions/$($global:MaesterViewerReceiptFixture.viewerStageParameters.SubscriptionId)/resourceGroups/$($global:MaesterViewerReceiptFixture.viewerStageParameters.ResourceGroupName)"
@@ -23,6 +28,8 @@ Describe 'Private viewer stage ownership receipt' {
     $global:MaesterViewerReceiptFixture.blobError = ''
     $global:MaesterViewerReceiptFixture.blobMarker = ''
     $global:MaesterViewerReceiptFixture.deploymentName = ''
+    $global:MaesterViewerReceiptFixture.parentOverride = @{}
+    $global:MaesterViewerReceiptFixture.linkChild = $true
     Mock Import-Module {} -ParameterFilter { $Name -like '*Maester-SetupHelpers.psm1' }
     Mock Get-AzCliAccessToken { 'read-only-synthetic-fixture-token' }
     Mock Invoke-WebRequest {
@@ -49,9 +56,37 @@ Describe 'Private viewer stage ownership receipt' {
       $reader = "$($fixture.projection)/providers/Microsoft.Authorization/roleAssignments/44444444-4444-4444-8444-444444444444"
       $app = "$($fixture.group)/providers/Microsoft.App/containerApps/capp-maester-viewer-fixture"
       $identity = "$($fixture.group)/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-maester-viewer-fixture"
-      if ($path.EndsWith("/$($fixture.deploymentName)")) {
+      $nestedName = 'maester-private-viewer-fixture'
+      $nested = "$($fixture.group)/providers/Microsoft.Resources/deployments/$nestedName"
+      $selection = $fixture.viewerStageParameters
+      $environmentId = "$($fixture.group)/providers/Microsoft.App/managedEnvironments/fixture"
+      if ($path -eq "$($fixture.group)/providers/Microsoft.App/jobs/$($selection.PublisherJobName)") {
+        return [pscustomobject]@{ id = $path; location = 'eastus2'; properties = @{ environmentId = $environmentId }; identity = @{
+          type = 'SystemAssigned'; principalId = $selection.ExpectedPublisherPrincipalId; tenantId = $selection.TenantId
+        } }
+      }
+      $parameters = [ordered]@{}
+      foreach ($name in 'publisherJobName', 'expectedPublisherPrincipalId', 'tenantId', 'storageAccountName', 'environmentName', 'workerImage', 'caddyImage') {
+        $parameters[$name] = @{ value = $selection[$name] }
+      }
+      $parameters.replicaFloor = @{ value = 1 }
+      if ($path -eq $nested) {
+        $parameters.Remove('publisherJobName')
+        $parameters.Remove('expectedPublisherPrincipalId')
+        $parameters.managedEnvironmentResourceId = @{ value = $environmentId }
+        $parameters.location = @{ value = 'eastus2' }
+        $parameters.storageAccountResourceId = @{ value = $fixture.storage }
+        $parameters.projectionContainerName = @{ value = 'viewer-projection' }
         return [pscustomobject]@{ id = $path; properties = @{
-          provisioningState = 'Succeeded'
+          provisioningState = 'Succeeded'; parameters = [pscustomobject]$parameters
+          outputs = @{ viewerAppResourceId = @{ value = $app }; viewerIdentityResourceId = @{ value = $identity }
+                       projectionContainerResourceId = @{ value = $fixture.projection } }
+        } }
+      }
+      if ($path.EndsWith("/$($fixture.deploymentName)")) {
+        foreach ($key in $fixture.parentOverride.Keys) { $parameters[$key] = @{ value = $fixture.parentOverride[$key] } }
+        return [pscustomobject]@{ id = $path; properties = @{
+          provisioningState = 'Succeeded'; parameters = [pscustomobject]$parameters
           outputs = @{
             projectionContainerId = @{ value = $fixture.projection }; publisherRoleId = @{ value = $publisher }
             viewerReaderRoleId = @{ value = $reader }; viewerAppId = @{ value = $app }
@@ -60,10 +95,12 @@ Describe 'Private viewer stage ownership receipt' {
         } }
       }
       if ($path.EndsWith('/operations')) {
-        $resources = if ($path.EndsWith("/$($fixture.deploymentName)/operations")) { @($publisher) } else { @($reader, $app, $identity) }
+        $isParent = $path.EndsWith("/$($fixture.deploymentName)/operations")
+        $resources = @(if ($isParent) { $publisher } else { $reader; $app; $identity })
+        if ($isParent -and $fixture.linkChild) { $resources += $nested }
         return [pscustomobject]@{ value = @($resources | ForEach-Object {
           [pscustomobject]@{ properties = [pscustomobject]@{
-            targetResource = @{ id = $_ }; provisioningState = 'Succeeded'; provisioningOperation = 'Create'
+            targetResource = @{ id = $_; resourceType = $(if ($_ -eq $nested) { 'Microsoft.Resources/deployments' } else { 'Fixture' }) }; provisioningState = 'Succeeded'; provisioningOperation = 'Create'
             statusCode = if ($_ -eq $app) { 'OK' } else { 'Created' }
           } }
         }) }
@@ -98,4 +135,34 @@ Describe 'Private viewer stage ownership receipt' {
     { & $entry -Phase Initialize @params } | Should -Throw '*did not return a confirmed result*'
     @(Get-Content $params.ReceiptPath | ConvertFrom-Json).kind | Should -Be @('Binding')
   }
+  It 'rejects a selected deployment with different bound parameters or without a linked child' {
+    $fixture = $global:MaesterViewerReceiptFixture
+    $params = $fixture.viewerStageParameters
+    $stage = & $entry -Phase Initialize @params
+    $fixture.deploymentName = $stage.DeploymentName
+    foreach ($key in 'publisherJobName', 'expectedPublisherPrincipalId', 'environmentName', 'workerImage', 'caddyImage') {
+      $fixture.parentOverride = @{ $key = 'different-fixture' }
+      { & $entry -Phase Record @params } | Should -Throw "*differ from the receipt binding: $key*"
+    }
+    $fixture.parentOverride = @{}
+    $fixture.linkChild = $false
+    { & $entry -Phase Record @params } | Should -Throw '*Could not link the private viewer deployment*'
+    @(Get-Content $params.ReceiptPath).Count | Should -Be 2
+  }
+
+  It 'rejects contradictory creation status and an altered ownership marker' {
+    $fixture = $global:MaesterViewerReceiptFixture
+    $params = $fixture.viewerStageParameters
+    $null = & $entry -Phase Initialize @params
+    $events = @(Get-Content $params.ReceiptPath | ConvertFrom-Json)
+    $events[1].ownership = 'Adopted'
+    $events | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 8 } | Set-Content $params.ReceiptPath
+    { & $entry -Phase Record @params } | Should -Throw '*receipt is unresolved*'
+    $events[1].ownership = 'Created'
+    $events[0].marker = 'different-marker'
+    $events | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 8 } | Set-Content $params.ReceiptPath
+    { & $entry -Phase Record @params } | Should -Throw '*receipt is unresolved*'
+    @(Get-Content $params.ReceiptPath).Count | Should -Be 2
+  }
+
 }
