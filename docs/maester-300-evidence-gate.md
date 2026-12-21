@@ -20,15 +20,24 @@ output paths. It reconciles all seven counters against the rows. A tenant
 must agree with any recorded Maester tenant context and with the available
 Graph, Azure and explicit `AZURE_TENANT_ID` context.
 
-The gate compares the JSON, HTML and JUnit bytes against the pinned 3.0.0
-exports of that same result. The unredacted single-tenant report uses a
+The gate requires a fresh raw NUnit3 file written by Pester in the private
+invocation directory. It checks the invocation timestamps, rejects failed
+suites and reconciles each executed Pester case by assembly path, expanded
+name and disposition. It records the witness SHA-256 before creating the
+combined JUnit export. Runs with only native, skipped or excluded cases
+cannot satisfy this mixed-profile gate. Native-only completeness requires
+separate qualification.
+
+The gate compares the JSON and HTML bytes against the pinned 3.0.0 exports
+of that same result. The unredacted single-tenant report uses a
 digest-pinned template with exactly one data element. Maester substitutes a
 Base64 gzip payload at that element, and the renderer reads its text with
 `getElementById`. Byte agreement binds the renderer and the complete payload
 without interpreting the submitted markup or scripts. The candidate accepts
 the single-tenant report without attachments. The pinned JUnit writer runs
-again in the original Maester session and preserves its case duration
-rounding, message fallbacks and native Investigate projection.
+in the original Maester session after the raw witness passes and preserves
+its case duration rounding, message fallbacks and native Investigate
+projection.
 
 A typed error, PowerShell error record, unexecuted assessment, or artifact
 mismatch stops publication. Policy findings can produce a completed
