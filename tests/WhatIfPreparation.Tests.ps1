@@ -2,7 +2,7 @@ BeforeAll {
   $runner=Join-Path $PSScriptRoot '../scripts/Invoke-MaesterContainerJob.ps1'
   $tokens=$null;$parseErrors=$null
   $ast=[Management.Automation.Language.Parser]::ParseFile($runner,[ref]$tokens,[ref]$parseErrors)
-  $definitions=foreach($name in @('Initialize-MaesterAssessmentTests','Repair-MaesterWhatIfDiscovery')) {
+  $definitions=foreach($name in @('Initialize-MaesterAssessmentTests','Repair-MaesterWhatIfDiscovery','Repair-MaesterRecommendationDiscovery')) {
     $ast.Find({param($node)$node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name},$true).Extent.Text
   }
   $source=Get-Content $runner -Raw
@@ -16,6 +16,7 @@ BeforeAll {
     $source=Join-Path $root 'module/maester-tests';$target=Join-Path $source 'Maester/Entra/Test-ConditionalAccessWhatIf.Tests.ps1'
     $out=Join-Path $root 'output';New-Item -ItemType Directory (Split-Path $target -Parent),$out -Force|Out-Null
     Copy-Item (Join-Path $PSScriptRoot 'fixtures/maester-230/WhatIfDiscovery.ps1') $target
+    Copy-Item (Join-Path $PSScriptRoot 'fixtures/maester-230/RecommendationDiscovery.ps1') (Join-Path (Split-Path $target) 'Test-EntraRecommendations.Tests.ps1')
     if($Changed){Add-Content $target '# unknown upstream'}
     if($ReadOnly){(Get-Item $target).IsReadOnly=$true}
     $hash=(Get-FileHash $target).Hash
