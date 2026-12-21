@@ -8,6 +8,7 @@ Deploys a production-style Maester automation solution on Azure with:
 - Storage-backed report history (`archive`) and latest pointer (`latest/latest.html`)
 - Optional Azure Container Registry with pre-built image for faster startup
 - Optional App Service + Easy Auth portal in WebApp mode
+- [Offline Static Web Apps Standard publisher contract](publisher/README.md) for a separately reviewed publisher
 
 ## Quickstart (recommended)
 
