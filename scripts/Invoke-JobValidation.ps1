@@ -14,7 +14,7 @@ param(
 
   [int]$TimeoutMinutes = 20,
 
-  # Qualification only: refuse upstream inline mail before starting a job.
+  # Qualification only: refuse configured mail before starting a job.
   [switch]$RequireNoMail,
 
   [switch]$PassThru

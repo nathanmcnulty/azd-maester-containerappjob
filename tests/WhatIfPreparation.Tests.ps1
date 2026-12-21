@@ -38,7 +38,7 @@ Describe 'Container production test preparation under a Continue caller' {
     $r.output|Should -Match 'MAESTER_TEST_COMPATIBILITY_V1:'
     (Get-FileHash $r.source).Hash|Should -BeExactly $r.originalHash
     (Get-Item $r.source).IsReadOnly|Should -BeTrue
-    (Get-FileHash $r.destination).Hash|Should -BeExactly '957AC886DF9FFFBEB75BA5F27CE0735057142F8BEDEA383D80FFE4858D138939'
+    (Get-FileHash $r.destination).Hash|Should -BeExactly '9F0C92B4718C7402B36779E1CC0F5DB42664CF89F4C9AC8E34F94EBBA0C45D7F'
   }
   It 'stops an unknown ordinary suite before continuing into assessment work' {
     $r=Invoke-ActualPreparation -Changed

@@ -8,6 +8,7 @@ Deploys a production-style Maester automation solution on Azure with:
 - Storage-backed report history (`archive`) and latest pointer (`latest/latest.html`)
 - Optional Azure Container Registry with pre-built image for faster startup
 - Optional App Service + Easy Auth portal in WebApp mode
+- [Offline Static Web Apps Standard publisher contract](publisher/README.md) for a separately reviewed publisher
 
 ## Quickstart (recommended)
 
@@ -206,8 +207,8 @@ only Azure `Succeeded` or an HTML file. Policy failures remain valid findings;
 Maester errors, Pester discovery/setup errors and missing core execution fail
 validation. The caller needs already-authorized private Blob data access, and
 native qualification must use `-RequireNoMail` with mail disabled. Normal
-mail-enabled postprovision remains supported; inline mail delivery is explicitly
-unverified and outside the helper's validation scope. See the [receipt contract and native
+mail-enabled postprovision sends through Maester after assessment validation.
+Delivery remains outside the helper's validation scope. See the [receipt contract and native
 validation boundaries](docs/assessment-evidence.md).
 
 ### Isolated runtime-only Azure smoke

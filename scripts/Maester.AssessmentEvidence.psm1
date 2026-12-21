@@ -24,34 +24,20 @@ function Get-MaesterEvidenceSource {
   }
 }
 
-function Get-MaesterAssessmentEvidence {
-  [CmdletBinding()]
-  param(
-    [Parameter(Mandatory)][AllowNull()][AllowEmptyCollection()][object[]]$Output,
-    [Parameter(Mandatory)][string]$JunitPath,
-    [Parameter(Mandatory)][string]$TestsPath,
-    [Parameter(Mandatory)][string]$ReportPath
-  )
-  $ErrorActionPreference = 'Stop'
-  # Ignore incidental success-stream strings, but never select one of multiple
-  # result objects. No HTML/JavaScript is evaluated to recover missing evidence.
-  $results = @($Output | Where-Object { $null -ne $_ -and $_.PSObject.Properties['Tests'] })
-  if ($results.Count -ne 1) { throw 'assessment.resultMissingOrAmbiguous' }
-  $result = $results[0]
-  if ($result.EndOfJson -isnot [string] -or $result.EndOfJson -cne 'EndOfJson' -or
-      ($result.CurrentVersion -isnot [string] -and $result.CurrentVersion -isnot [version]) -or
-      [string]$result.CurrentVersion -cne '2.3.0') { throw 'assessment.resultInvalid' }
-  $tests = @($result.Tests)
+function Get-MaesterTestResultCounts {
+  param([Parameter(Mandatory)]$Result)
+
+  $tests = @($Result.Tests)
   foreach ($test in $tests) {
     if ($null -eq $test -or $test.Result -isnot [string]) { throw 'assessment.resultInvalid' }
   }
   $counts = [ordered]@{}
   foreach ($state in 'Passed','Failed','Error','Investigate','Skipped','NotRun') {
     $name = $state + 'Count'
-    $counts[$name] = Get-EvidenceCount $result.$name
+    $counts[$name] = Get-EvidenceCount $Result.$name
     if ($counts[$name] -ne @($tests | Where-Object Result -CEQ $state).Count) { throw 'assessment.countMismatch' }
   }
-  $counts.TotalCount = Get-EvidenceCount $result.TotalCount
+  $counts.TotalCount = Get-EvidenceCount $Result.TotalCount
   $sum = 0L
   foreach ($state in 'Passed','Failed','Error','Investigate','Skipped','NotRun') { $sum += $counts[$state + 'Count'] }
   if ($sum -ne $counts.TotalCount -or $tests.Count -ne $counts.TotalCount -or $sum -eq 0) { throw 'assessment.countMismatch' }
@@ -73,6 +59,28 @@ function Get-MaesterAssessmentEvidence {
       if ($record.FullyQualifiedErrorId -isnot [string] -or $record.FullyQualifiedErrorId -cnotin $allowed) { throw 'assessment.unclassifiedFailure' }
     }
   }
+  $counts
+}
+
+function Get-MaesterAssessmentEvidence {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][AllowNull()][AllowEmptyCollection()][object[]]$Output,
+    [Parameter(Mandatory)][string]$JunitPath,
+    [Parameter(Mandatory)][string]$TestsPath,
+    [Parameter(Mandatory)][string]$ReportPath
+  )
+  $ErrorActionPreference = 'Stop'
+  # Ignore incidental success-stream strings, but never select one of multiple
+  # result objects. No HTML/JavaScript is evaluated to recover missing evidence.
+  $results = @($Output | Where-Object { $null -ne $_ -and $_.PSObject.Properties['Tests'] })
+  if ($results.Count -ne 1) { throw 'assessment.resultMissingOrAmbiguous' }
+  $result = $results[0]
+  if ($result.EndOfJson -isnot [string] -or $result.EndOfJson -cne 'EndOfJson' -or
+      ($result.CurrentVersion -isnot [string] -and $result.CurrentVersion -isnot [version]) -or
+      [string]$result.CurrentVersion -cne '2.3.0') { throw 'assessment.resultInvalid' }
+  $counts = Get-MaesterTestResultCounts -Result $result
+  $tests = @($result.Tests)
   $core = [ordered]@{}
   foreach ($id in $script:CoreCases.Keys) {
     $matches = @($tests | Where-Object Id -CEQ $id)
@@ -385,4 +393,4 @@ function Get-Maester300AssessmentEvidence {
   }
 }
 
-Export-ModuleMember -Function Get-Maester300AssessmentEvidence, Get-MaesterEvidenceSource, Get-MaesterAssessmentEvidence, Assert-MaesterValidationReceipt
+Export-ModuleMember -Function Get-MaesterTestResultCounts, Get-Maester300AssessmentEvidence, Get-MaesterEvidenceSource, Get-MaesterAssessmentEvidence, Assert-MaesterValidationReceipt

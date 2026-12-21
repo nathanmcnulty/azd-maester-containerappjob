@@ -57,7 +57,7 @@ $context = ./scripts/New-MaesterCustomImageContext.ps1 @imageOptions
 
 The private build context contains a Dockerfile and the two verified files. Build it under your authorized image process and record the resulting image digest. The existing Container App Job template overrides the image's default command, so an independently authorized rollout must select **both** the derived image by digest and the exact `$context.JobCommand` as the container command. Existing azd hooks and `Build-MaesterImage.ps1` continue to deploy the baseline. The non-ACR publisher and bootstrap continue delivering the locked runtime without a custom-package transport.
 
-An explicitly managed local invocation can use `-EnableCustomTests -CustomPackageRoot <local-directory> -CustomManifestSha256 <approved-hash>`. Verification precedes authentication. The runner checks the Graph tenant and Azure tenant/subscription against the manifest before discovery. Runtime-only diagnostics and approved drift are separate modes. Custom mode requires an empty `MAIL_RECIPIENT` because upstream mail sends during invocation, before the host verifies accounting.
+An explicitly managed local invocation can use `-EnableCustomTests -CustomPackageRoot <local-directory> -CustomManifestSha256 <approved-hash>`. Verification precedes authentication. The runner checks the Graph tenant and Azure tenant/subscription against the manifest before discovery. Runtime-only diagnostics and approved drift are separate modes. Custom mode requires an empty `MAIL_RECIPIENT` because mail delivery is outside the approved custom-mode contract.
 
 ## Assessment and rollback
 

@@ -73,6 +73,7 @@ Describe 'Actual deployment entrypoint target guards (offline)' {
       if ($Method -eq 'POST') { return [pscustomobject]@{ name = 'execution-one' } }
       if ($Uri -like '*/executions/*') { return [pscustomobject]@{ properties = [pscustomobject]@{ status = $global:EntrypointState.Status; template = [pscustomobject]@{ containers = @() } } } }
       return [pscustomobject]@{
+        id = "/subscriptions/$($global:EntrypointState.Sub)/resourceGroups/selected-group/providers/Microsoft.App/jobs/selected-job"
         location = 'eastus'; tags = @{}; identity = @{}
         properties = [pscustomobject]@{ configuration = [pscustomobject]@{ registries = @() }; template = [pscustomobject]@{ containers = @([pscustomobject]@{ image = 'old'; env = $global:EntrypointState.Env }) } }
       }
@@ -120,7 +121,7 @@ Describe 'Actual deployment entrypoint target guards (offline)' {
     $global:EntrypointState.Builds | Should -Be 1
     $global:EntrypointState.Writes | Should -Be 1
     $global:EntrypointState.Reads | Should -Be 3
-    Should -Invoke Invoke-RestMethod -Times 1 -Exactly -ParameterFilter { $Method -eq 'PUT' -and $Uri -like '*/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/selected-group/providers/Microsoft.App/jobs/selected-job?*' }
+    Should -Invoke Invoke-RestMethod -Times 1 -Exactly -ParameterFilter { $Method -eq 'PATCH' -and $Uri -like '*/subscriptions/11111111-1111-4111-8111-111111111111/resourceGroups/selected-group/providers/Microsoft.App/jobs/selected-job?*' }
   }
 
   It 'starts and returns the successful selected job outcome despite an unrelated default account' {
