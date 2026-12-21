@@ -736,6 +736,13 @@ try {
       $maesterInvokeParameters.SkipPack = $true
       $maesterInvokeParameters.SkipGraphConnect = $true
       $maesterInvokeParameters.ExcludeTestId = @('MT.1060')
+      $pesterWitnessPath = Join-Path $tempRoot 'pester-engine.nunit3.xml'
+      if (Test-Path -LiteralPath $pesterWitnessPath) { throw 'assessment.v3.engineWitnessAlreadyExists' }
+      # Maester 3.0.0 replaces JUnit XML with its converted rows. NUnit3
+      # remains owned by Pester 6.2.0 and records failed discovery and setup.
+      $pesterConfig.TestResult.OutputFormat = 'NUnit3'
+      $pesterConfig.TestResult.OutputPath = $pesterWitnessPath
+      $pesterInvocationStartedAt = [datetimeoffset]::UtcNow
       $maesterOutput = @(Invoke-Maester @maesterInvokeParameters 2>&1)
     }
     elseif ($EnableCustomTests) {
@@ -781,7 +788,7 @@ if ($EnableApprovedDrift) {
 elseif ($useMaester300) {
   $verifiedReportBytes = $null
   $assessmentEvidence = Get-Maester300AssessmentEvidence -Output $maesterOutput -RunId $candidateRunId `
-    -OutputDirectory $tempRoot -JunitPath $junitPath -ExpectedTenantIds $candidateTenantIds `
+    -OutputDirectory $tempRoot -JunitPath $junitPath -PesterWitnessPath $pesterWitnessPath -PesterInvocationStartedAt $pesterInvocationStartedAt -ExpectedTenantIds $candidateTenantIds `
     -VerifiedReportBytes ([ref]$verifiedReportBytes) -ErrorAction Stop
 }
 else {

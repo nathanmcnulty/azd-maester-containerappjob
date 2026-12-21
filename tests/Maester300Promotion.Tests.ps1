@@ -53,6 +53,7 @@ Describe 'Maester 3.0.0 live-promotion candidate, compatibility guards, and offl
           ReportSha256 = ('a' * 64)
           JsonSha256   = ('b' * 64)
           JunitSha256  = ('c' * 64)
+          PesterEngineSha256 = ('d' * 64)
         }
         Publication   = [ordered]@{
           Archive = 'Published'
@@ -859,6 +860,7 @@ Describe 'Maester 3.0.0 live-promotion candidate, compatibility guards, and offl
       -NotBefore ([datetimeoffset]::UtcNow.AddMinutes(-1)) -ExpectWebApp $true -ExpectMail $false
     $verified.Kind | Should -BeExactly 'MaesterContainer300Assessment'
     $verified.Assessment.JsonSha256 | Should -BeExactly ('b' * 64)
+    $verified.Assessment.PesterEngineSha256 | Should -BeExactly ('d' * 64)
     $verified.Assessment.CoreCases['MT.1068'] | Should -BeExactly 'Passed'
     $verified.Assessment.CoreCases['MT.1069'] | Should -BeExactly 'Failed'
 
@@ -897,6 +899,10 @@ Describe 'Maester 3.0.0 live-promotion candidate, compatibility guards, and offl
     $noJsonHash = New-V3Receipt -ExpectedSource $source -ExpectedModules $modules
     $noJsonHash.Assessment.Remove('JsonSha256')
     { Assert-MaesterValidationReceipt -Json ($noJsonHash | ConvertTo-Json -Depth 10) -ExecutionName 'exec-300-01' -ExpectedSource $source -ExpectedModules $modules -NotBefore ([datetimeoffset]::UtcNow.AddMinutes(-1)) -ExpectWebApp $false } | Should -Throw '*validation.receiptInvalidOrMismatched*'
+
+    $missingEngine = New-V3Receipt -ExpectedSource $source -ExpectedModules $modules
+    $missingEngine.Assessment.Remove('PesterEngineSha256')
+    { Assert-MaesterValidationReceipt -Json ($missingEngine | ConvertTo-Json -Depth 10) -ExecutionName 'exec-300-01' -ExpectedSource $source -ExpectedModules $modules -NotBefore ([datetimeoffset]::UtcNow.AddMinutes(-1)) -ExpectWebApp $false } | Should -Throw '*validation.receiptInvalidOrMismatched*'
 
     # Reject ExpectMail = $true on 3.0.0
     { Assert-MaesterValidationReceipt -Json ($valid | ConvertTo-Json -Depth 10) -ExecutionName 'exec-300-01' -ExpectedSource $source -ExpectedModules $modules -NotBefore ([datetimeoffset]::UtcNow.AddMinutes(-1)) -ExpectWebApp $true -ExpectMail $true } | Should -Throw '*validation.receiptInvalidOrMismatched*'

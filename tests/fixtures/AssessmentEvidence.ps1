@@ -32,7 +32,7 @@ function New-TestValidationReceipt {
       Counts = [ordered]@{ TotalCount = 5; PassedCount = 1; FailedCount = 1; ErrorCount = 0; InvestigateCount = 0; SkippedCount = 1; NotRunCount = 2 }
       CoreCases = [ordered]@{ 'MT.1068' = 'Passed'; 'MT.1069' = 'Failed' }
       RunId = '11111111-2222-4333-8444-555555555555'
-      ReportSha256 = 'a' * 64; JsonSha256 = 'c' * 64; JunitSha256 = 'b' * 64
+      ReportSha256 = 'a' * 64; JsonSha256 = 'c' * 64; JunitSha256 = 'b' * 64; PesterEngineSha256 = 'd' * 64
     }
   } else {
     [ordered]@{

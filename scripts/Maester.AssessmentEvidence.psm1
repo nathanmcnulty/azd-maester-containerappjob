@@ -193,7 +193,7 @@ function Assert-MaesterValidationReceipt {
     Assert-EvidenceObject $r.Runtime @('PowerShell','DotNet','Edition','OS','Architecture','Modules')
     Assert-EvidenceObject $r.Runtime.Modules @($ExpectedModules.Keys)
     if ($isV3) {
-      Assert-EvidenceObject $r.Assessment @('Outcome','Counts','CoreCases','RunId','ReportSha256','JsonSha256','JunitSha256')
+      Assert-EvidenceObject $r.Assessment @('Outcome','Counts','CoreCases','RunId','ReportSha256','JsonSha256','JunitSha256','PesterEngineSha256')
       Assert-EvidenceObject $r.Assessment.CoreCases @($script:V3CoreCases.Keys)
     }
     else {
@@ -209,7 +209,7 @@ function Assert-MaesterValidationReceipt {
     Assert-EvidenceStrings $r.Runtime @('PowerShell','DotNet','Edition','OS','Architecture')
     Assert-EvidenceStrings $r.Runtime.Modules @($ExpectedModules.Keys)
     if ($isV3) {
-      Assert-EvidenceStrings $r.Assessment @('Outcome','RunId','ReportSha256','JsonSha256','JunitSha256')
+      Assert-EvidenceStrings $r.Assessment @('Outcome','RunId','ReportSha256','JsonSha256','JunitSha256','PesterEngineSha256')
       Assert-EvidenceStrings $r.Assessment.CoreCases @($script:V3CoreCases.Keys)
     }
     else {
@@ -238,7 +238,7 @@ function Assert-MaesterValidationReceipt {
       if ($a.RunId.Length -ne 36 -or -not [guid]::TryParseExact($a.RunId, 'D', [ref]$runGuid) -or $runGuid -eq [guid]::Empty) { throw 'runid' }
       if (($a.Counts.PassedCount + $a.Counts.FailedCount) -lt $script:V3CoreCases.Count) { throw 'counts' }
       foreach ($id in $script:V3CoreCases.Keys) { if ($a.CoreCases[$id] -cnotin @('Passed','Failed')) { throw 'core' } }
-      foreach ($name in 'ReportSha256','JsonSha256','JunitSha256') { if ($a[$name] -cnotmatch '^[0-9a-f]{64}\z') { throw 'hash' } }
+      foreach ($name in 'ReportSha256','JsonSha256','JunitSha256','PesterEngineSha256') { if ($a[$name] -cnotmatch '^[0-9a-f]{64}\z') { throw 'hash' } }
       if ($ExpectMail) { throw 'publication' }
     }
     else {
@@ -359,6 +359,77 @@ function Assert-Maester300Artifact {
   $hash.ToLowerInvariant()
 }
 
+function Get-MaesterXmlCounts {
+  param([Parameter(Mandatory)][Xml.XmlElement]$Root, [string[]]$Attributes)
+  $counts = [ordered]@{}
+  foreach ($name in $Attributes) {
+    $number = 0
+    if (-not $Root.HasAttribute($name) -or $Root.GetAttribute($name) -cnotmatch '^(0|[1-9][0-9]*)\z' -or
+        -not [int]::TryParse($Root.GetAttribute($name), [ref]$number)) { throw 'assessment.engineEvidenceInvalid' }
+    $counts[$name] = $number
+  }
+  return $counts
+}
+
+function Get-MaesterPesterEngineEvidenceHash {
+  param(
+    [Parameter(Mandatory)][string]$Path,
+    [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rows,
+    [Parameter(Mandatory)][datetimeoffset]$InvocationStartedAt
+  )
+  $file = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+  if ($file -isnot [IO.FileInfo] -or $file.LinkType -or $file.Length -le 0 -or $file.Length -gt 16777216) {
+    throw 'assessment.v3.invalidEngineWitness'
+  }
+  try {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -gt 16777216) { throw 'assessment.v3.oversizedEngineWitness' }
+    $inputStream = [IO.MemoryStream]::new($bytes, $false)
+    try {
+      $settings = [Xml.XmlReaderSettings]::new()
+      $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+      $settings.XmlResolver = $null
+      $settings.MaxCharactersInDocument = 16777216
+      $reader = [Xml.XmlReader]::Create($inputStream, $settings)
+      try {
+        $document = [Xml.XmlDocument]::new()
+        $document.XmlResolver = $null
+        $document.Load($reader)
+        $root = $document.DocumentElement
+      } finally { $reader.Dispose() }
+    } finally { $inputStream.Dispose() }
+    if ($null -eq $root -or $root.get_Name() -cne 'test-run') { throw 'assessment.v3.invalidEngineRoot' }
+
+    $times = [ordered]@{}
+    foreach ($name in 'start-time','end-time') {
+      $value = $root.GetAttribute($name)
+      if ($value -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z\z') { throw 'assessment.v3.invalidEngineTime' }
+      $times[$name] = [datetimeoffset]::ParseExact($value, 'o', [Globalization.CultureInfo]::InvariantCulture)
+    }
+  } catch { throw 'assessment.v3.invalidEngineWitness' }
+  if ($times['start-time'] -lt $InvocationStartedAt -or $times['end-time'] -lt $times['start-time'] -or
+      $times['end-time'] -gt [datetimeoffset]::UtcNow) {
+    throw 'assessment.v3.engineWitnessOutsideInvocation'
+  }
+
+  # Pester 6.2 records failed discovery on a container and setup/teardown
+  # errors on a suite. A regular assertion fails a test case instead.
+  if ($root.SelectSingleNode('.//test-suite/failure | .//error')) { throw 'assessment.pesterEngineFailure' }
+  $counts = Get-MaesterXmlCounts -Root $root -Attributes 'total','passed','failed','skipped','inconclusive'
+  $expected = [ordered]@{ Passed = 0; Failed = 0; Skipped = 0; NotRun = 0; Investigate = 0 }
+  foreach ($row in $Rows) {
+    if ($row.Format -ceq 'Pester') { $expected[$row.Result]++ }
+  }
+  $executed = $expected.Passed + $expected.Failed + $expected.Skipped + $expected.Investigate
+  if ($executed -le 0 -or $counts.total -ne $executed -or $root.SelectNodes('.//test-case').Count -ne $counts.total -or
+      $counts.passed -lt $expected.Passed -or $counts.failed -lt $expected.Failed -or
+      ($counts.skipped + $counts.inconclusive) -lt $expected.Skipped -or
+      ($counts.passed + $counts.failed + $counts.skipped + $counts.inconclusive) -ne $counts.total) {
+    throw 'assessment.pesterEngineCountMismatch'
+  }
+  [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+}
+
 function Get-Maester300AssessmentEvidence {
   [CmdletBinding()]
   param(
@@ -366,6 +437,8 @@ function Get-Maester300AssessmentEvidence {
     [Parameter(Mandatory)][string]$RunId,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory)][string]$JunitPath,
+    [Parameter(Mandatory)][string]$PesterWitnessPath,
+    [Parameter(Mandatory)][datetimeoffset]$PesterInvocationStartedAt,
     [string[]]$ExpectedTenantIds,
     [ref]$VerifiedReportBytes
   )
@@ -374,6 +447,8 @@ function Get-Maester300AssessmentEvidence {
   # Check typed execution errors before considering JUnit, which may record them as skips.
   $result = $Output[0]
   $counted = Get-Maester300ResultCounts $result $RunId $ExpectedTenantIds
+  if ($PesterWitnessPath -cne (Join-Path $OutputDirectory 'pester-engine.nunit3.xml')) { throw 'assessment.v3.invalidEngineWitness' }
+  $pesterEngineSha256 = Get-MaesterPesterEngineEvidenceHash -Path $PesterWitnessPath -Rows $result.Tests -InvocationStartedAt $PesterInvocationStartedAt
   $counts = $counted.Counts
   $coreCases = $counted.CoreCases
   $jsonPath = Join-Path $OutputDirectory 'assessment.json'
@@ -420,26 +495,20 @@ function Get-Maester300AssessmentEvidence {
   $htmlHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($htmlBytes))
   if ($htmlHash -cne [Convert]::ToHexString($expectedHtmlHash)) { throw 'assessment.v3.htmlMismatch' }
 
-  # Reuse the pinned writer in the same Maester session. Investigate outcome depends on
-  # the native return value retained by this session. The writer also owns XML sanitation,
-  # per-case duration rounding and the failure and skip message fallback rules.
-  $expectedJunitPath = Join-Path $OutputDirectory ([IO.Path]::GetRandomFileName())
-  try {
-    & $maester {
-      param($Result, $Path)
-      Export-MtTestResultXml -MaesterResults $Result -Path $Path -Format JUnitXml -ErrorAction Stop
-    } $result $expectedJunitPath
-    $junitHash = Assert-Maester300Artifact $JunitPath (Get-FileHash -LiteralPath $expectedJunitPath).Hash 'assessment.v3.junitMismatch'
-  }
-  finally {
-    if (Test-Path -LiteralPath $expectedJunitPath) { Remove-Item -LiteralPath $expectedJunitPath -Force }
-  }
+  # The legacy receipt also binds the combined report export. Generate it
+  # only after confirming the independent engine witness.
+  if (Test-Path -LiteralPath $JunitPath) { throw 'assessment.v3.junitAlreadyExists' }
+  & $maester {
+    param($Result, $Path)
+    Export-MtTestResultXml -MaesterResults $Result -Path $Path -Format JUnitXml -ErrorAction Stop
+  } $result $JunitPath
+  $junitHash = (Get-FileHash -LiteralPath $JunitPath).Hash.ToLowerInvariant()
 
   # Return the snapshot separately so the evidence object can be serialized safely.
   if ($null -ne $VerifiedReportBytes) { $VerifiedReportBytes.Value = $htmlBytes }
   [ordered]@{
     Outcome = 'Completed'; Counts = $counts; CoreCases = $coreCases; RunId = $RunId
-    ReportSha256 = $htmlHash.ToLowerInvariant(); JsonSha256 = $jsonHash; JunitSha256 = $junitHash
+    ReportSha256 = $htmlHash.ToLowerInvariant(); JsonSha256 = $jsonHash; JunitSha256 = $junitHash; PesterEngineSha256 = $pesterEngineSha256
   }
 }
 

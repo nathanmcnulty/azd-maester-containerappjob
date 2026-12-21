@@ -237,6 +237,8 @@ function Invoke-Maester {
   $parameters.Path = $tests
   $parameters.ExcludeTestId = @('GATE.1002')
   $selectedIds = @('MT.1068','MT.1069','GATE.1001','GATE.1002','GATE.1003','GATE.1004','GATE.1005','GATE.1006')
+  if ($state.Mode -ceq 'mixed-discovery') { $selectedIds += 'GATE.1007' }
+  if ($state.Mode -ceq 'no-engine') { $selectedIds = @('MT.1068','MT.1069') }
   $skipBuiltIn = $false
   if ($state.Mode -eq 'clean') { $parameters.ExcludeTestId += 'GATE.1004','GATE.1006' }
   if ($state.Mode -eq 'native-error') { $parameters.ExcludeTestId = @() }
@@ -244,7 +246,7 @@ function Invoke-Maester {
   if ($state.Mode -eq 'missing-core') { $skipBuiltIn = $true; $selectedIds = @() }
   if ($state.Mode -eq 'missing-one-core') { $parameters.ExcludeTestId += 'MT.1069' }
   Protect-MaesterTransport
-  $env:MAESTER_EVIDENCE_FIXTURE_SLOW = if ($state.Mode -ceq 'stale-junit') { '1' } else { '0' }
+  $env:MAESTER_EVIDENCE_FIXTURE_SLOW = if ($state.Mode -ceq 'stale-engine') { '1' } else { '0' }
   $state.InPackage = $true
   try {
     if ($skipBuiltIn) {
@@ -257,12 +259,17 @@ function Invoke-Maester {
   finally { $state.InPackage = $false }
   $jsonPath = Join-Path $OutputFolder 'assessment.json'
   $htmlPath = Join-Path $OutputFolder 'assessment.html'
-  $junitPath = $PesterConfiguration.TestResult.OutputPath.Value
+  $pesterWitnessPath = $PesterConfiguration.TestResult.OutputPath.Value
 
   switch -Wildcard ($state.Mode) {
     'native-error' {
       $row = $result.Tests | Where-Object Id -CEQ 'GATE.1002'
-      [xml]$xml = Get-Content -LiteralPath $PesterConfiguration.TestResult.OutputPath.Value -Raw
+      $aggregateProbe = Join-Path $OutputFolder 'test-only-native-error.junit.xml'
+      & (Get-Module Maester) {
+        param($Result, $Path)
+        Export-MtTestResultXml -MaesterResults $Result -Path $Path -Format JUnitXml
+      } $result $aggregateProbe
+      [xml]$xml = Get-Content -LiteralPath $aggregateProbe -Raw
       if ($row.Result -cne 'Error' -or -not $xml.SelectSingleNode('//testcase[contains(@name,"GATE.1002:")]/skipped')) {
         throw 'Expected a typed native error projected as JUnit skipped.'
       }
@@ -342,51 +349,33 @@ function Invoke-Maester {
       $html = $dataElement.Replace($html, '<template>$0</template>', 1)
       [IO.File]::WriteAllText($htmlPath, $html)
     }
-    'bad-junit' {
-      [xml]$xml = Get-Content -LiteralPath $junitPath -Raw
-      $xml.DocumentElement.SetAttribute('failures', '0')
-      $xml.Save($junitPath)
+    'engine-count-mismatch' {
+      [xml]$xml = Get-Content -LiteralPath $pesterWitnessPath -Raw
+      $xml.DocumentElement.SetAttribute('failed', '0')
+      $xml.Save($pesterWitnessPath)
     }
-    'junit-duration-mismatch' {
-      $xml = Get-Content -LiteralPath $junitPath -Raw
-      $caseTime = [regex]'(<testcase name="[^"]*GATE\.1003:[^"]*" classname="[^"]*" time=")([0-9.]+)(")'
-      if (-not $caseTime.IsMatch($xml) -or $caseTime.Match($xml).Groups[2].Value -ceq '654.321') {
-        throw 'Expected a different per-case duration.'
-      }
-      [IO.File]::WriteAllText($junitPath, $caseTime.Replace($xml, '${1}654.321${3}', 1))
+    'engine-suite-failure' {
+      [xml]$xml = Get-Content -LiteralPath $pesterWitnessPath -Raw
+      $suite = $xml.SelectSingleNode('//test-suite')
+      [void]$suite.AppendChild($xml.CreateElement('failure'))
+      $xml.Save($pesterWitnessPath)
     }
-    'junit-message-mismatch' {
-      $xml = Get-Content -LiteralPath $junitPath -Raw
-      if (-not $xml.Contains('message="The test failed."')) { throw 'Expected the package failure fallback.' }
-      [IO.File]::WriteAllText($junitPath, $xml.Replace('message="The test failed."', 'message="Stale failure detail."'))
-    }
-    'stale-junit' {
-      [xml]$previous = $state.Junit
-      [xml]$current = Get-Content -LiteralPath $junitPath -Raw
-      $oldCases = $previous.SelectNodes('//testcase')
-      $newCases = $current.SelectNodes('//testcase')
-      foreach ($attribute in 'tests','failures','skipped') {
+    'engine-missing' { Remove-Item -LiteralPath $pesterWitnessPath }
+    'stale-engine' {
+      [xml]$previous = $state.PesterWitness
+      [xml]$current = Get-Content -LiteralPath $pesterWitnessPath -Raw
+      foreach ($attribute in 'total','passed','failed','skipped') {
         if ($previous.DocumentElement.GetAttribute($attribute) -cne $current.DocumentElement.GetAttribute($attribute)) {
-          throw 'Expected matching JUnit counts.'
+          throw 'Expected matching engine counts.'
         }
       }
-      for ($i = 0; $i -lt $oldCases.Count; $i++) {
-        foreach ($attribute in 'name','classname') {
-          if ($oldCases[$i].GetAttribute($attribute) -cne $newCases[$i].GetAttribute($attribute)) {
-            throw 'Expected matching JUnit case names.'
-          }
-        }
-      }
-      $xpath = '//testcase[contains(@name,"GATE.1003:")]/@time'
-      if ($previous.SelectSingleNode($xpath).Value -ceq $current.SelectSingleNode($xpath).Value) {
-        throw 'Expected a stale per-case duration.'
-      }
-      [IO.File]::WriteAllText($junitPath, $state.Junit)
+      [IO.File]::WriteAllText($pesterWitnessPath, $state.PesterWitness)
     }
+    'aggregate-exists' { '<testsuites />' | Set-Content -LiteralPath (Join-Path $OutputFolder 'pester-junit.xml') }
     'error-stream' { Write-Error 'Synthetic nonterminating framework error.' }
     'policy' {
       $state.Html = Get-Content -LiteralPath $htmlPath -Raw
-      $state.Junit = Get-Content -LiteralPath $junitPath -Raw
+      $state.PesterWitness = Get-Content -LiteralPath $pesterWitnessPath -Raw
     }
     'rewrite-after-validation' {
       $state.OriginalReportPath = $htmlPath
@@ -430,7 +419,8 @@ if ($Scenario -ceq 'MissingPester') {
   }
   Import-Module "$Root/candidate/Maester.AssessmentEvidence.psm1"
   try {
-    $null = Get-Maester300AssessmentEvidence -Output $result -RunId $runId -OutputDirectory $outputDirectory -JunitPath $junit
+    $null = Get-Maester300AssessmentEvidence -Output $result -RunId $runId -OutputDirectory $outputDirectory -JunitPath $junit `
+      -PesterWitnessPath (Join-Path $outputDirectory 'pester-engine.nunit3.xml') -PesterInvocationStartedAt ([datetimeoffset]::UtcNow)
     throw 'The gate accepted missing-Pester typed evidence.'
   }
   catch {
@@ -442,7 +432,7 @@ if ($Scenario -ceq 'MissingPester') {
   $null = & $runner -EnableMaester300Evidence
   $receipt = $state.Receipt
   if ($state.Uploads.Count -ne 4 -or $receipt.Kind -cne 'MaesterContainer300Assessment' -or
-      $receipt.Assessment.Counts.PassedCount -ne 4 -or $receipt.Assessment.Counts.FailedCount -ne 1 -or
+      $receipt.Assessment.PesterEngineSha256 -cnotmatch '^[a-f0-9]{64}$' -or $receipt.Assessment.Counts.PassedCount -ne 4 -or $receipt.Assessment.Counts.FailedCount -ne 1 -or
       $receipt.Assessment.Counts.InvestigateCount -ne 1 -or $receipt.Assessment.Counts.SkippedCount -ne 1 -or
       $receipt.Assessment.CoreCases.'MT.1068' -cne 'Passed' -or $receipt.Assessment.CoreCases.'MT.1069' -cne 'Passed') {
     throw 'Expected mixed policy evidence with verified core controls, three reports and one receipt.'
@@ -525,10 +515,9 @@ if ($Scenario -ceq 'MissingPester') {
     'html-stale-first-case-space' = 'htmlMismatch'
     'html-stale-first-duplicate-attribute' = 'htmlMismatch'
     'html-inert-slot' = 'htmlMismatch'
-    'bad-junit' = 'junitMismatch'
-    'junit-duration-mismatch' = 'junitMismatch'
-    'junit-message-mismatch' = 'junitMismatch'
-    'stale-junit' = 'junitMismatch'
+    'engine-missing' = 'invalidEngineWitness'
+    'stale-engine' = 'engineWitnessOutsideInvocation'
+    'aggregate-exists' = 'junitAlreadyExists'
     'error-stream' = 'unexpectedOutput'
     'no-executed' = 'noExecutedControls'
     'missing-core' = 'coreNotExecuted'
@@ -536,5 +525,23 @@ if ($Scenario -ceq 'MissingPester') {
     'spoofed-core-source' = 'coreNotExecuted'
   }
   foreach ($mode in $cases.Keys) { Assert-Rejected $mode "assessment.v3.$($cases[$mode])" }
+  Assert-Rejected 'engine-count-mismatch' 'assessment.pesterEngineCountMismatch'
+  Assert-Rejected 'engine-suite-failure' 'assessment.pesterEngineFailure'
+  Assert-Rejected 'no-engine' 'assessment.pesterEngineCountMismatch'
+  $brokenSuite = Join-Path $tests 'Custom/BrokenDiscovery.Tests.ps1'
+  @'
+throw [IO.IOException]::new("Synthetic discovery container failure.")
+Describe 'Failed discovery' {
+  It 'GATE.1007: Unreachable fixture test' { $true | Should -BeTrue }
+}
+'@ | Set-Content -LiteralPath $brokenSuite
+  try { Assert-Rejected 'mixed-discovery' 'assessment.pesterEngineFailure' }
+  finally { Remove-Item -LiteralPath $brokenSuite }
+  $state.Mode = 'policy'
+  $state.Uploads.Clear()
+  $null = & $runner -EnableMaester300Evidence
+  if ($state.Uploads.Count -ne 4 -or $state.Receipt.Assessment.PesterEngineSha256 -cnotmatch '^[a-f0-9]{64}$') {
+    throw 'A fresh invocation after failed discovery must accept the genuine policy finding.'
+  }
 }
 if ($transport.Count) { throw "Unexpected Maester transport: $($transport -join ', ')" }

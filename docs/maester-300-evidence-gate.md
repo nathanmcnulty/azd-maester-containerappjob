@@ -22,8 +22,12 @@ output paths. It reconciles all seven counters against the rows. A tenant
 must agree with any recorded Maester tenant context and with the available
 Graph, Azure and explicit `AZURE_TENANT_ID` context.
 
-The gate compares the JSON, HTML and JUnit bytes against the pinned 3.0.0
-exports of that same result. The unredacted single-tenant report uses a
+Pester produces a raw NUnit3 witness in the new private run directory. The
+gate binds its times and test counts to the invocation, rejects failed suites
+before publication, and records the witness SHA-256. Maester's combined
+JUnit export is generated only after the raw witness passes because converted
+rows can omit failed discovery. The gate compares JSON and HTML bytes against
+the pinned 3.0.0 exports of the same result. The unredacted single-tenant report uses a
 digest-pinned template with exactly one data element. Maester substitutes a
 Base64 gzip payload at that element, and the renderer reads its text with
 `getElementById`. Byte agreement binds the renderer and the complete payload
