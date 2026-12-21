@@ -150,7 +150,7 @@ function Repair-MaesterRecommendationDiscovery {
   $source = [IO.File]::ReadAllText($path).TrimStart([char]0xFEFF).Replace("`r`n", "`n")
   $encoding = [Text.UTF8Encoding]::new($false)
   $originalHash = '7F02120565265DBAF99C00D818DF890A48526456F3978A57554E4CF71A371969'
-  $patchedHash = '4B8E9D1B5153D8D497913EBA3AAF684E0439F12087A1EDCB8C98BB3CEF1950FC'
+  $patchedHash = '5740B15546122A8640836C85F4DC36A9CB5E6BBF885B284309DAD4A883178470'
   $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($encoding.GetBytes($source)))
   if ($hash -ceq $patchedHash) { return }
   if ($hash -cne $originalHash) { throw 'assessment.recommendationSourceUnrecognized' }
@@ -207,7 +207,21 @@ BeforeDiscovery {
     )
 }
 '@
-  $source = $source.Replace($beforeDiscovery, $afterDiscovery).Replace(
+  # Preserve a configured-account lookup failure instead of classifying the
+  # recommendation using an empty exclusion list.
+  $unresolvedAccountFallback = @'
+            try {
+                # Pipe instead of using member access so that no configured accounts yields an empty list, not @($null).
+                $breakGlassObjectId = @(Get-MtEmergencyAccessAccount | ForEach-Object { $_.ObjectId } | Where-Object { $_ })
+            } catch {
+                # A break-glass account that cannot be resolved must not become a false pass. Leave the
+                # list empty so the exclusion does not apply and the recommendation is evaluated as-is.
+                $breakGlassObjectId = @()
+                Write-Verbose "MT.1024: could not resolve emergency access accounts, evaluating recommendation without break-glass exclusion. $($_.Exception.Message)"
+            }
+'@
+  $resolveAccounts = '            $breakGlassObjectId = @(Get-MtEmergencyAccessAccount | ForEach-Object { $_.ObjectId } | Where-Object { $_ })'
+  $source = $source.Replace($beforeDiscovery, $afterDiscovery).Replace($unresolvedAccountFallback, $resolveAccounts).Replace(
     '-ForEach $EntraRecommendations {', '-ForEach $EntraRecommendations -AllowNullOrEmptyForEach {')
   if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($encoding.GetBytes($source))) -cne $patchedHash) {
     throw 'assessment.recommendationPatchInvalid'
