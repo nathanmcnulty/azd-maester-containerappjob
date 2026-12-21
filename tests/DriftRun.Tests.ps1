@@ -7,7 +7,7 @@ BeforeAll {
 
     function New-SyntheticResult {
         param([string]$Result3 = 'Passed', [string]$Result4 = 'Failed', [string]$File = $script:suite)
-        [pscustomobject]@{
+        $result = [pscustomobject]@{
             Tests = @(
                 [pscustomobject]@{ Id='MT1060.case-1.1'; ScriptBlockFile=$File; Result='Passed' }
                 [pscustomobject]@{ Id='MT1060.case-1.2'; ScriptBlockFile=$File; Result='Passed' }
@@ -15,7 +15,16 @@ BeforeAll {
                 [pscustomobject]@{ Id='MT1060.case-1.4'; ScriptBlockFile=$File; Result=$Result4 }
                 [pscustomobject]@{ Id='ORDINARY.1'; ScriptBlockFile='ordinary.Tests.ps1'; Result='Failed' }
             )
+            TotalCount = 5
         }
+        foreach ($test in $result.Tests) {
+            $records = @(if ($test.Result -ceq 'Failed') { [pscustomobject]@{ FullyQualifiedErrorId = 'PesterAssertionFailed' } })
+            $test | Add-Member -NotePropertyName ErrorRecord -NotePropertyValue $records
+        }
+        foreach ($state in 'Passed','Failed','Error','Investigate','Skipped','NotRun') {
+            $result | Add-Member -NotePropertyName ($state + 'Count') -NotePropertyValue @($result.Tests | Where-Object Result -CEQ $state).Count
+        }
+        $result
     }
 
     function New-JunitFile {
@@ -77,6 +86,58 @@ Describe 'Approved drift run boundary' {
             lookalike-result { $candidate.Tests[2].Result = "Pass$([char]0xAD)ed" }
         }
         { Assert-MaesterDriftResults -MaesterResult $candidate -Receipt $receipt -SuitePath $script:suite -JunitPath $junit } | Should -Throw '*drift.resultAccounting*'
+    }
+
+    It 'withholds report paths and removes the stage for an operational failure: <mode>' -ForEach @(
+        @{ mode='ErrorStream'; code='drift.errorStream' },
+        @{ mode='ErrorRow'; code='assessment.maesterErrors' },
+        @{ mode='LabeledFailed'; code='assessment.unclassifiedFailure' },
+        @{ mode='Ambiguous'; code='drift.resultMissingOrAmbiguous' }
+    ) {
+        $run = New-MaesterDriftRunRoot
+        try {
+            $stage = Join-Path $run.StagingParent ('maester-drift-' + ('a' * 32))
+            $null = New-Item -ItemType Directory -Path $stage
+            $fixture = New-SyntheticResult
+            if ($mode -ceq 'ErrorRow') {
+                $fixture.Tests[-1].Result = 'Error'
+                $fixture.ErrorCount = 1
+                $fixture.FailedCount--
+            }
+            if ($mode -ceq 'LabeledFailed') {
+                $fixture.Tests[-1].ErrorRecord += [pscustomobject]@{ FullyQualifiedErrorId = 'SyntheticProviderUnavailable' }
+            }
+            $invokeWithFixture = {
+                param($Run, $Stage, $Suite, $Fixture, $Mode)
+                function Assert-MaesterDriftSuite { param($SuitePath) $SuitePath }
+                function Invoke-Maester {
+                    param($DriftRoot, $PassThru, $OutputFolder, $OutputFolderFileName, $PesterConfiguration)
+                    [IO.File]::WriteAllText($PesterConfiguration.TestResult.OutputPath.Value, '<testsuites errors="0" />')
+                    foreach ($name in 'approved-drift.html','approved-drift.json','approved-drift.md','approved-drift-summary.md') {
+                        [IO.File]::WriteAllText((Join-Path $OutputFolder $name), 'synthetic report')
+                    }
+                    if ($Mode -ceq 'ErrorStream') { Write-Error 'synthetic provider error' -ErrorAction Continue }
+                    $Fixture
+                    if ($Mode -ceq 'Ambiguous') { $Fixture }
+                }
+                Invoke-MaesterApprovedDrift -Receipt ([pscustomobject]@{StageRoot=$Stage;CaseCount=1;CaseIds=@('case-1')}) `
+                    -RunRoot $Run.Root -OutputParent $Run.OutputParent -TestsPath (Split-Path $Suite) -SuitePath $Suite `
+                    -MaesterInvokeParameters @{PesterConfiguration=(New-PesterConfiguration)}
+            }
+            $selected = $null
+            $errorRecord = $null
+            try {
+                $selected = & (Get-Module Maester.DriftRun) $invokeWithFixture $run $stage $script:suite $fixture $mode
+            } catch {
+                $errorRecord = $_
+            }
+            $selected | Should -BeNullOrEmpty
+            $errorRecord.Exception.Message | Should -BeExactly 'drift.runFailed'
+            $errorRecord.Exception.Data['InvocationException'].Message | Should -BeExactly $code
+            Test-Path -LiteralPath $stage | Should -BeFalse
+        } finally {
+            Remove-DriftOwnedDirectory -Path $run.Root -Parent $run.Parent -LeafPattern ('^' + [regex]::Escape($run.Leaf) + '\z')
+        }
     }
 
     It 'rejects missing or unsafe JUnit instead of accepting the Maester summary' {

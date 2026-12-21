@@ -1,6 +1,8 @@
 #Requires -Version 7.6
 Set-StrictMode -Version Latest
 
+Import-Module (Join-Path $PSScriptRoot 'Maester.AssessmentEvidence.psm1') -ErrorAction Stop
+
 Set-Variable -Name LockedDriftSuiteSha256 -Option ReadOnly -Scope Script -Value '4284b8a66d98ea82c3f3d6554f03188ab8dcf5cb6e72f11aec8538e08d5d3096'
 
 function New-DriftSafeError {
@@ -186,6 +188,7 @@ function Assert-MaesterDriftResults {
         }
     }
     if ($Receipt.CaseCount -lt 1 -or $suiteTests.Count -ne $expectedCount -or $seen.Count -ne $expected.Count) { throw (New-DriftSafeError 'drift.resultAccounting') }
+    $null = Get-MaesterTestResultCounts -Result $MaesterResult
     $MaesterResult
 }
 
@@ -224,8 +227,13 @@ function Invoke-MaesterApprovedDrift {
         $config.TestResult.OutputPath = $junitPath
         $config.TestResult.OutputEncoding = 'UTF8'
         $config.TestResult.TestSuiteName = 'MaesterApprovedDrift'
-        $result = Invoke-Maester @MaesterInvokeParameters
-        $result = Assert-MaesterDriftResults -MaesterResult $result -Receipt $Receipt -SuitePath $suite -JunitPath $junitPath
+        $output = @(Invoke-Maester @MaesterInvokeParameters 2>&1)
+        if ($output.Where({ $_ -is [Management.Automation.ErrorRecord] }, 'First').Count) {
+            throw (New-DriftSafeError 'drift.errorStream')
+        }
+        $results = @($output | Where-Object { $null -ne $_ -and $_.PSObject.Properties['Tests'] })
+        if ($results.Count -ne 1) { throw (New-DriftSafeError 'drift.resultMissingOrAmbiguous') }
+        $result = Assert-MaesterDriftResults -MaesterResult $results[0] -Receipt $Receipt -SuitePath $suite -JunitPath $junitPath
         foreach ($reportName in @('approved-drift.html', 'approved-drift.json', 'approved-drift.md', 'approved-drift-summary.md')) {
             $reportPath = Join-Path $OutputParent $reportName
             if (-not [IO.File]::Exists($reportPath) -or (Get-Item -LiteralPath $reportPath -Force).Length -eq 0) {
