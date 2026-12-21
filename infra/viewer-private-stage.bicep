@@ -83,3 +83,7 @@ resource publisher 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
 
 output projectionContainerId string = projectionContainer.id
 output publisherRoleId string = publisher.id
+output viewerAppId string = privateViewer.outputs.viewerAppResourceId
+output viewerIdentityId string = privateViewer.outputs.viewerIdentityResourceId
+output viewerReaderRoleId string = extensionResourceId(projectionContainer.id, 'Microsoft.Authorization/roleAssignments', guid(projectionContainer.id, privateViewer.outputs.viewerIdentityResourceId, 'StorageBlobDataReader'))
+output viewerDeploymentName string = privateViewer.name
