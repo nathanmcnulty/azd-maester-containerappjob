@@ -14,13 +14,17 @@ Describe 'Container Apps Job mail dispatch across replica processes' {
     $stub = @'
 param([string]$State, [string]$ExecutionName, [string]$Fault)
 $ErrorActionPreference = 'Stop'
+$script:maxRetry = 3
+$initialMaxRetry = $script:maxRetry
+function Get-MgRequestContext { [CmdletBinding()]param() [pscustomobject]@{ MaxRetry=$script:maxRetry } }
+function Set-MgRequestContext { [CmdletBinding()]param([int]$MaxRetry) $script:maxRetry = $MaxRetry }
 $storageAccountName = 'offlinestorage'
 $MailRecipient = 'recipient@example.invalid'
 $maesterOutput = @([pscustomobject]@{ Tests=@(); FailedCount=1 })
 function Get-PlainToken { param($ResourceUrl) if ($ResourceUrl -cne 'https://storage.azure.com/') { throw 'Unexpected audience.' }; 'inert-token' }
 function Invoke-WebRequest {
   param($Method, $Uri, $Headers, $Body, $ContentType, [switch]$SkipHttpErrorCheck, $MaximumRetryCount, $MaximumRedirection, $ConnectionTimeoutSeconds, $OperationTimeoutSeconds)
-  if ($Method -cne 'Put' -or $Uri -cne "https://offlinestorage.blob.core.windows.net/archive/mail-dispatch/container-app-job/$ExecutionName.json" -or
+  if ($Method -cne 'Put' -or $Uri -cne "https://offlinestorage.blob.core.windows.net/latest/mail-dispatch/container-app-job/$ExecutionName.json" -or
       $Headers['If-None-Match'] -cne '*' -or $Headers.Authorization -cne 'Bearer inert-token' -or
       $MaximumRetryCount -ne 0 -or $MaximumRedirection -ne 0) { throw 'Unexpected storage request.' }
   $path = Join-Path $State "$ExecutionName.claim"
@@ -36,7 +40,7 @@ function Invoke-WebRequest {
 }
 function Send-MtMail {
   param($MaesterResults, $Recipient, $UserId, $TestResultsUri)
-  if ($MaesterResults.FailedCount -ne 1 -or $Recipient -cne 'recipient@example.invalid' -or $UserId -cne $Recipient -or $TestResultsUri -ne '') {
+  if ((Get-MgRequestContext).MaxRetry -ne 0 -or $MaesterResults.FailedCount -ne 1 -or $Recipient -cne 'recipient@example.invalid' -or $UserId -cne $Recipient -or $TestResultsUri -ne '') {
     throw 'Unexpected send arguments.'
   }
   Add-Content -LiteralPath (Join-Path $State 'provider.log') -Value $ExecutionName
@@ -50,6 +54,8 @@ try {
 } catch {
   $_.Exception.Message
   exit 1
+} finally {
+  if ((Get-MgRequestContext).MaxRetry -ne $initialMaxRetry) { throw 'Graph retry setting leaked outside the dispatch.' }
 }
 '@
     $fixture = $stub + "`n" + $claimDefinition + "`n" + '$dispatchBlock = {' + "`n" + $dispatch + "}`n" + $body

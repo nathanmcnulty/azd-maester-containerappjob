@@ -8,6 +8,7 @@ permissions, live workload coverage, publication, or a native Azure host.
 [CmdletBinding()]
 param([string]$MaesterManifest)
 $ErrorActionPreference = 'Stop'
+Import-Module Microsoft.Graph.Authentication -RequiredVersion 2.41.0 -ErrorAction Stop
 Import-Module Pester -RequiredVersion 6.2.0 -Force
 if ($MaesterManifest) { Import-Module -Name $MaesterManifest -Force }
 else { Import-Module Maester -RequiredVersion 2.3.0 -Force }
@@ -64,7 +65,7 @@ if ($isContainer) {
     function Get-PlainToken { param($ResourceUrl) if ($ResourceUrl -cne 'https://storage.azure.com/') { throw 'Unexpected token scope.' }; 'offline-storage-token' }
     function global:Invoke-WebRequest {
         param($Method,$Uri,$Headers,$ContentType,$Body,[switch]$SkipHttpErrorCheck,$MaximumRedirection,$MaximumRetryCount)
-        if ($Method -cne 'Put' -or $Uri -cne 'https://offlinestorage.blob.core.windows.net/archive/mail-dispatch/container-app-job/locked-maester-policy.json' -or
+        if ($Method -cne 'Put' -or $Uri -cne 'https://offlinestorage.blob.core.windows.net/latest/mail-dispatch/container-app-job/locked-maester-policy.json' -or
             $Headers['If-None-Match'] -cne '*' -or $Headers.Authorization -cne 'Bearer offline-storage-token') {
             $global:Maester230TransportAttempts++
             throw 'OFFLINE_TRANSPORT_FORBIDDEN'
@@ -77,6 +78,7 @@ if ($isContainer) {
             $global:Maester230TransportAttempts++
             throw 'OFFLINE_TRANSPORT_FORBIDDEN'
         }
+        if ((Get-MgRequestContext -ErrorAction Stop).MaxRetry -ne 0) { throw 'The locked Graph setting did not disable retries.' }
         $global:Maester230MockMail.Add($Body)
     }
 }
@@ -189,9 +191,11 @@ if ($false) {
                 if ($EnableCustomTests) {
                     $customEvidence = Get-MaesterCustomEvidence $customPackage $maesterOutput $testsPath
                 }
+                $originalMaxRetry = (Get-MgRequestContext).MaxRetry
                 $global:Maester230MailContext = $true
                 try { . $mailBlock }
                 finally { $global:Maester230MailContext = $false }
+                if ((Get-MgRequestContext).MaxRetry -ne $originalMaxRetry) { throw 'The locked Graph request setting was not restored.' }
             }
         } catch { $failure = $_.Exception.Message }
         if ([Environment]::GetEnvironmentVariable('MAESTER_FOLDER_DRIFT', 'Process') -cne 'unapproved-inherited-fixture') { throw 'Ambient drift state was not restored.' }

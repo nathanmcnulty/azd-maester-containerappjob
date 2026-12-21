@@ -92,16 +92,18 @@ failure terminates the runner.
 
 The ordinary runner dispatches optional mail through Maester after it verifies
 the structured assessment, engine output and report. Before sending, it conditionally
-creates an execution-specific marker in the configured private archive using the
+creates an execution-specific marker in the configured private latest-report container using the
 job's existing Blob identity. Unauthorized, uncertain or already claimed requests
 fail the run before mail. A send error fails the run with an unverified outcome.
 A new replica of the same execution cannot send again while the claim exists.
 Another scheduled execution gets its own claim.
 
 A process that stops between claiming and dispatch may lose the notification.
-Claims are subject to the existing archive lifecycle, including deletion after
-365 days. The locked Graph SDK can retry internally within the one exported
-sender call. There is no verified delivery status or wire-attempt count.
+The claim prefix is outside the archive lifecycle and separate from the exact
+`latest.html` object used for report readback. The dedicated job process
+disables the Graph SDK retry handler for the sender call and restores the
+prior request setting afterward. Neither claim creation nor sender completion
+verifies delivery.
 
 Native qualification must call `Invoke-JobValidation.ps1 -RequireNoMail`, which
 refuses a nonempty `MAIL_RECIPIENT` before starting a job.

@@ -213,7 +213,7 @@ function New-MaesterMailDispatchClaim {
     [Parameter(Mandatory)][ValidatePattern('^[a-z0-9][a-z0-9-]{0,127}\z')][string]$ExecutionName
   )
 
-  $uri = "https://$AccountName.blob.core.windows.net/archive/mail-dispatch/container-app-job/$ExecutionName.json"
+  $uri = "https://$AccountName.blob.core.windows.net/latest/mail-dispatch/container-app-job/$ExecutionName.json"
   try {
     $token = Get-PlainToken -ResourceUrl 'https://storage.azure.com/'
     if ($token -isnot [string] -or [string]::IsNullOrWhiteSpace($token)) { throw 'assessment.mailClaimTokenUnavailable' }
@@ -811,9 +811,21 @@ if (-not [string]::IsNullOrWhiteSpace($MailRecipient)) {
   New-MaesterMailDispatchClaim -AccountName $StorageAccountName -ExecutionName $executionName -ErrorAction Stop
   $mailResult = $maesterOutput.Where({ $null -ne $_ -and $_.PSObject.Properties['Tests'] }, 'First')[0]
   try {
-    $mailOutput = @(Send-MtMail -MaesterResults $mailResult -Recipient $MailRecipient -UserId $MailRecipient -TestResultsUri '' 2>&1)
-    if ($mailOutput.Where({ $_ -is [Management.Automation.ErrorRecord] }, 'First').Count) {
-      throw 'mail.errorStream'
+    $priorMaxRetry = (Get-MgRequestContext -ErrorAction Stop).MaxRetry
+    if ($priorMaxRetry -isnot [int] -or $priorMaxRetry -lt 0 -or $priorMaxRetry -gt 10) { throw 'mail.requestContextInvalid' }
+    try {
+      # This runner owns a dedicated job process. Restore the SDK setting on all exits.
+      Set-MgRequestContext -MaxRetry 0 -ErrorAction Stop | Out-Null
+      $effectiveMaxRetry = (Get-MgRequestContext -ErrorAction Stop).MaxRetry
+      if ($effectiveMaxRetry -isnot [int] -or $effectiveMaxRetry -ne 0) { throw 'mail.requestContextNotApplied' }
+      $mailOutput = @(Send-MtMail -MaesterResults $mailResult -Recipient $MailRecipient -UserId $MailRecipient -TestResultsUri '' 2>&1)
+      if ($mailOutput.Where({ $_ -is [Management.Automation.ErrorRecord] }, 'First').Count) {
+        throw 'mail.errorStream'
+      }
+    } finally {
+      Set-MgRequestContext -MaxRetry $priorMaxRetry -ErrorAction Stop | Out-Null
+      $restoredMaxRetry = (Get-MgRequestContext -ErrorAction Stop).MaxRetry
+      if ($restoredMaxRetry -isnot [int] -or $restoredMaxRetry -ne $priorMaxRetry) { throw 'mail.requestContextNotRestored' }
     }
   } catch {
     throw 'assessment.mailDispatchUnverified'
