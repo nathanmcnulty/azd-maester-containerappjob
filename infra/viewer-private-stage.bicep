@@ -42,7 +42,9 @@ var jobContainers = publisherJob.properties.template.containers ?? []
 var jobStorageSettings = length(jobContainers) == 1
   ? filter(first(jobContainers).?env ?? [], entry => entry.name == 'STORAGE_ACCOUNT_NAME')
   : []
-var jobStorageMatches = length(jobStorageSettings) == 1 ? first(jobStorageSettings).?value == storageAccountName : false
+var jobStorageMatches = length(jobStorageSettings) == 1
+  ? first(jobStorageSettings).?value == storageAccountName && (first(jobStorageSettings).?secretRef ?? '') == ''
+  : false
 var accountIsKeyless = storageAccount.properties.allowSharedKeyAccess == false && storageAccount.properties.allowBlobPublicAccess == false
 var storageIsPrivate = accountIsKeyless && projectionContainer.properties.publicAccess == 'None'
 var publisherIsSystemAssigned = publisherIdentity.type == 'SystemAssigned' && publisherIdentity.tenantId == tenantId

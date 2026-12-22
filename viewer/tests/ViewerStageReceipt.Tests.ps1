@@ -66,10 +66,12 @@ Describe 'Private viewer stage ownership receipt' {
       if ($path -eq "$($fixture.group)/providers/Microsoft.App/jobs/$($selection.PublisherJobName)") {
         $fixture.publisherReads++
         $principal = $selection.ExpectedPublisherPrincipalId
-        $settings = @(@{ name = 'STORAGE_ACCOUNT_NAME'; value = $selection.StorageAccountName })
+        $settings = @([pscustomobject]@{ name = 'STORAGE_ACCOUNT_NAME'; value = $selection.StorageAccountName })
         switch ($fixture.publisherMode) {
           'PrincipalMismatch' { $principal = '66666666-6666-4666-8666-666666666666' }
           'StorageMismatch' { $settings[0].value = 'otherstorage' }
+          'SecretRef' { $settings[0] | Add-Member -NotePropertyName secretRef -NotePropertyValue 'fixture-secret' }
+          'NullSecretRef' { $settings[0] | Add-Member -NotePropertyName secretRef -NotePropertyValue $null }
           'ArrayValue' { $settings[0].value = @($selection.StorageAccountName) }
           'DuplicateStorage' { $settings += $settings[0] }
           'ChangedAfterBinding' { if ($fixture.publisherReads -gt 1) { $settings[0].value = 'otherstorage' } }
@@ -143,6 +145,7 @@ Describe 'Private viewer stage ownership receipt' {
   It 'refuses an invalid publisher before recording intent or writing Blob data' -ForEach @(
     @{ Mode = 'PrincipalMismatch'; Expected = '*publisher job identity*' }
     @{ Mode = 'StorageMismatch'; Expected = '*publisher storage setting*' }
+    @{ Mode = 'SecretRef'; Expected = '*without a secret reference*' }
     @{ Mode = 'ArrayValue'; Expected = '*publisher storage setting*' }
     @{ Mode = 'DuplicateStorage'; Expected = '*publisher storage setting*' }
   ) {
@@ -152,6 +155,14 @@ Describe 'Private viewer stage ownership receipt' {
     { & $entry -Phase Initialize @params } | Should -Throw $Expected
     Test-Path -LiteralPath $params.ReceiptPath | Should -BeFalse
     Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+  }
+
+  It 'accepts the explicit null secret reference ARM shape' {
+    $fixture = $global:MaesterViewerReceiptFixture
+    $fixture.publisherMode = 'NullSecretRef'
+    $params = $fixture.viewerStageParameters
+    $null = & $entry -Phase Initialize @params
+    Should -Invoke Invoke-WebRequest -Times 1 -Exactly
   }
 
   It 'preserves intent and suppresses creation when publisher readback changes before the write' {

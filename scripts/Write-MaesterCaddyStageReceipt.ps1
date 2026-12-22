@@ -82,6 +82,11 @@ function Read-VerifiedViewerPublisher {
     if ($storageSettings.Count -ne 1 -or -not (Test-ViewerScalarEqual $storageSettings[0].value $StorageAccountName)) {
         throw 'The publisher storage setting does not match the selected account.'
     }
+    $setting = $storageSettings[0]
+    if ($setting.PSObject.Properties['secretRef'] -and $null -ne $setting.secretRef -and
+        -not (Test-ViewerScalarEqual $setting.secretRef '')) {
+        throw 'The publisher storage setting must be a literal value without a secret reference.'
+    }
     $publisher
 }
 
