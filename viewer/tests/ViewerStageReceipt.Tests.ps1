@@ -31,6 +31,8 @@ Describe 'Private viewer stage ownership receipt' {
     $global:MaesterViewerReceiptFixture.parentOverride = @{}
     $global:MaesterViewerReceiptFixture.childOverride = @{}
     $global:MaesterViewerReceiptFixture.linkChild = $true
+    $global:MaesterViewerReceiptFixture.publisherReads = 0
+    $global:MaesterViewerReceiptFixture.publisherMode = ''
     Mock Import-Module {} -ParameterFilter { $Name -like '*Maester-SetupHelpers.psm1' }
     Mock Get-AzCliAccessToken { 'read-only-synthetic-fixture-token' }
     Mock Invoke-WebRequest {
@@ -62,9 +64,21 @@ Describe 'Private viewer stage ownership receipt' {
       $selection = $fixture.viewerStageParameters
       $environmentId = "$($fixture.group)/providers/Microsoft.App/managedEnvironments/fixture"
       if ($path -eq "$($fixture.group)/providers/Microsoft.App/jobs/$($selection.PublisherJobName)") {
-        return [pscustomobject]@{ id = $path; location = 'eastus2'; properties = @{ environmentId = $environmentId }; identity = @{
-          type = 'SystemAssigned'; principalId = $selection.ExpectedPublisherPrincipalId; tenantId = $selection.TenantId
-        } }
+        $fixture.publisherReads++
+        $principal = $selection.ExpectedPublisherPrincipalId
+        $settings = @(@{ name = 'STORAGE_ACCOUNT_NAME'; value = $selection.StorageAccountName })
+        switch ($fixture.publisherMode) {
+          'PrincipalMismatch' { $principal = '66666666-6666-4666-8666-666666666666' }
+          'StorageMismatch' { $settings[0].value = 'otherstorage' }
+          'ArrayValue' { $settings[0].value = @($selection.StorageAccountName) }
+          'DuplicateStorage' { $settings += $settings[0] }
+          'ChangedAfterBinding' { if ($fixture.publisherReads -gt 1) { $settings[0].value = 'otherstorage' } }
+        }
+        return [pscustomobject]@{
+          id = $path; location = 'eastus2'
+          properties = @{ environmentId = $environmentId; template = @{ containers = @(@{ env = $settings }) } }
+          identity = @{ type = 'SystemAssigned'; principalId = $principal; tenantId = $selection.TenantId }
+        }
       }
       $parameters = [ordered]@{}
       foreach ($name in 'publisherJobName', 'expectedPublisherPrincipalId', 'tenantId', 'storageAccountName', 'environmentName', 'workerImage', 'caddyImage') {
@@ -124,6 +138,29 @@ Describe 'Private viewer stage ownership receipt' {
     $events[2].resources.kind | Should -Be @('PublisherRole', 'ViewerRole', 'ViewerApp', 'ViewerIdentity')
     $events[2].resources.ownership | Should -Be @('Created', 'Created', 'Unproven', 'Created')
     Should -Invoke Invoke-WebRequest -Times 1 -Exactly
+  }
+
+  It 'refuses an invalid publisher before recording intent or writing Blob data' -ForEach @(
+    @{ Mode = 'PrincipalMismatch'; Expected = '*publisher job identity*' }
+    @{ Mode = 'StorageMismatch'; Expected = '*publisher storage setting*' }
+    @{ Mode = 'ArrayValue'; Expected = '*publisher storage setting*' }
+    @{ Mode = 'DuplicateStorage'; Expected = '*publisher storage setting*' }
+  ) {
+    $fixture = $global:MaesterViewerReceiptFixture
+    $fixture.publisherMode = $Mode
+    $params = $fixture.viewerStageParameters
+    { & $entry -Phase Initialize @params } | Should -Throw $Expected
+    Test-Path -LiteralPath $params.ReceiptPath | Should -BeFalse
+    Should -Invoke Invoke-WebRequest -Times 0 -Exactly
+  }
+
+  It 'preserves intent and suppresses creation when publisher readback changes before the write' {
+    $fixture = $global:MaesterViewerReceiptFixture
+    $fixture.publisherMode = 'ChangedAfterBinding'
+    $params = $fixture.viewerStageParameters
+    { & $entry -Phase Initialize @params } | Should -Throw '*publisher storage setting*'
+    @(Get-Content $params.ReceiptPath | ConvertFrom-Json).kind | Should -Be @('Binding')
+    Should -Invoke Invoke-WebRequest -Times 0 -Exactly
   }
 
   It 'records an existing container as adopted and refuses an ambiguous conflict' {

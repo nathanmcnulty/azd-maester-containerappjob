@@ -49,7 +49,7 @@ jobs:
         run: |
           Import-Module Pester -RequiredVersion 6.2.0 -Force
           Write-Host "Validation Pester: $((Get-Module Pester).Version)"
-          $result = Invoke-Pester -Path ./tests -CI -PassThru
+          $result = Invoke-Pester -Path ./tests, ./viewer/tests/ViewerStageReceipt.Tests.ps1 -CI -PassThru
           if ($null -eq $result -or $result.Result -ne 'Passed' -or $result.PassedCount -eq 0 -or
               $result.FailedCount -gt 0 -or $result.FailedBlocksCount -gt 0 -or $result.FailedContainersCount -gt 0 -or
               $result.InconclusiveCount -gt 0 -or $result.SkippedCount -gt 0 -or $result.NotRunCount -gt 0) {
