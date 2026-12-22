@@ -615,8 +615,12 @@ else { $plan }
     Import-Module (Join-Path $repoRoot 'scripts/vendor/Azd.MaesterHooks/Maester-PreDownCleanup.psm1')
     Mock Get-AzCliSubscriptionContext -ModuleName Maester-PreDownCleanup { }
     Mock Invoke-MaesterCleanupArmRequest -ModuleName Maester-PreDownCleanup {
-      param($Binding,$Method,$ResourceId)
+      param($Binding,$Method,$ResourceId,[switch]$ReadAbsenceProof)
       if($ResourceId -like '*/providers/Microsoft.Authorization/roleAssignments'){return @{StatusCode=200;Value=@{value=@()}}}
+      if ($ReadAbsenceProof) {
+        if ($Method -cne 'GET' -or $ResourceId -cnotin @($Binding.resourceGroupId,$Binding.runtimeResourceId)) { throw 'Unexpected typed ARM evidence route' }
+        return @{StatusCode=404;RawBody='{"error":{"code":"ResourceGroupNotFound"}}'}
+      }
       return @{StatusCode=404;Value=$null}
     }
     Mock Assert-GraphAccess -ModuleName Maester-PreDownCleanup { }
