@@ -17,6 +17,79 @@ BeforeAll {
     if ($args[0] -eq 'env' -and $args[1] -eq 'get-values') { return ($global:ManagedDownState.Values | ConvertTo-Json -Compress) }
     throw "Unexpected provider command: azd $($args -join ' ')"
   }
+  $script:cleanupGraphFixture = {
+    param($Binding,$Method,$Path)
+    $s=$global:ManagedDownState
+    if ($Path -match '^/v1.0/(applications|servicePrincipals)\?') { return @{StatusCode=200;Value=@{value=@(@{id=$s.Retained.setupClient;appId=$s.Retained.setupClient})}} }
+    $id=$Path.Split('/')[-1]
+    if ($Method -eq 'DELETE') {
+      if (-not $s.Graph.ContainsKey($id)) { throw 'Delete target was not an exact fixture-owned role' }
+      $s.DeleteAttempts++
+      if ($s.FailDeleteAt -eq $s.DeleteAttempts) { throw 'Synthetic provider delete failure' }
+      $s.GraphDeletes.Add($id); $s.Graph.Remove($id); return @{StatusCode=204;Value=$null}
+    }
+    if ($s.Graph.ContainsKey($id)) { return @{StatusCode=200;Value=$s.Graph[$id]} }
+    return @{StatusCode=404;Value=$null}
+  }
+  function Invoke-RegisteredPostDownProcess {
+    param([string]$PlanHash)
+    $state = $global:ManagedDownState
+    $registration = Get-Content (Join-Path $repoRoot 'azure.yaml') -Raw
+    $hook = [regex]::Match($registration, '(?m)^  postdown:\r?\n    shell: (pwsh)\r?\n    run: ([^\r\n]+)\r?\n    interactive: true\r?\n    continueOnError: false\r?$')
+    $hook.Success | Should -BeTrue
+    $hook.Groups[2].Value | Should -BeExactly './scripts/Run-AzdPostDown.ps1 -InteractiveConsent'
+
+    $state | ConvertTo-Json -Depth 15 | Set-Content (Join-Path $state.Root 'process-provider.json')
+    foreach ($name in @('az','azd')) {
+      (Get-Command $name -CommandType Function).ScriptBlock.ToString() | Set-Content (Join-Path $state.Root "$name.mock")
+    }
+    $cleanupGraphFixture.ToString() | Set-Content (Join-Path $state.Root 'graph.mock')
+    $bootstrap = @'
+$ErrorActionPreference = 'Stop'
+$global:ManagedDownState = Get-Content ./process-provider.json -Raw | ConvertFrom-Json -AsHashtable
+$global:ManagedDownState.GraphDeletes = [Collections.Generic.List[string]]::new()
+$env:AZURE_ENV_NAME = $global:ManagedDownState.Values.AZURE_ENV_NAME
+$env:AZURE_TENANT_ID = $global:ManagedDownState.Tenant
+$env:AZURE_SUBSCRIPTION_ID = $global:ManagedDownState.Subscription
+foreach ($name in @('az','azd')) {
+  Set-Item "function:global:$name" ([scriptblock]::Create((Get-Content "./$name.mock" -Raw)))
+}
+$cleanup = Import-Module ./scripts/vendor/Azd.MaesterHooks/Maester-PreDownCleanup.psm1 -PassThru
+& $cleanup {
+  $script:graphFixture = [scriptblock]::Create((Get-Content ./graph.mock -Raw))
+  function script:Assert-GraphAccess { }
+  function script:Invoke-MaesterCleanupArmRequest {
+    param($Binding,$Method,$ResourceId)
+    $s = $global:ManagedDownState
+    if ($Method -ne 'GET' -or $ResourceId -notin @($s.GroupId,$s.RuntimeId)) { throw 'Unexpected ARM request' }
+    @{StatusCode=404;Value=$null}
+  }
+  function script:Invoke-MaesterCleanupAdoRequest { throw 'Unexpected ADO request' }
+  function script:Invoke-MaesterCleanupGraphRequest {
+    param($Binding,$Method,$Path)
+    try { & $script:graphFixture @PSBoundParameters }
+    finally {
+      $global:ManagedDownState | ConvertTo-Json -Depth 15 | Set-Content ./process-provider.json
+    }
+  }
+}
+'@
+    # Explicit reviewed approval and a mocked verified Graph session keep this child headless.
+    # Leave the hook as the last command so pwsh itself determines the exit status.
+    $command = $bootstrap + "`n$($hook.Groups[2].Value) -AllowInteractiveGraphLogin -ApprovedPlanHash '$PlanHash'"
+    $encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    Push-Location $state.Root
+    try {
+      $PSNativeCommandUseErrorActionPreference = $false
+      $output = & (Join-Path $PSHOME $hook.Groups[1].Value) -NoLogo -NoProfile -EncodedCommand $encodedCommand 2>&1
+      $exitCode = $LASTEXITCODE
+    } finally { Pop-Location }
+    @{
+      ExitCode = $exitCode
+      Output = $output -join "`n"
+      Provider = Get-Content (Join-Path $state.Root 'process-provider.json') -Raw | ConvertFrom-Json -AsHashtable
+    }
+  }
   function Invoke-HostDown {
     param([ValidateSet('PreDown','PostDown')]$Phase, [hashtable]$Options = @{})
     & (Join-Path $global:ManagedDownState.Root "scripts/Run-Azd$Phase.ps1") -EnvironmentName 'down-test' -TenantId $global:ManagedDownState.Tenant -SubscriptionId $global:ManagedDownState.Subscription @Options
@@ -102,20 +175,7 @@ Describe 'Actual managed azd down wrappers (offline)' {
       @{StatusCode=if($s.ArmPresent -or ($s.RuntimePresent -and $ResourceId -eq $s.RuntimeId)){200}else{404};Value=@{id=$ResourceId}}
     }
     Mock Assert-GraphAccess -ModuleName Maester-PreDownCleanup { $global:ManagedDownState.AuthChecks++ }
-    Mock Invoke-MaesterCleanupGraphRequest -ModuleName Maester-PreDownCleanup {
-      param($Binding,$Method,$Path)
-      $s=$global:ManagedDownState
-      if ($Path -match '^/v1.0/(applications|servicePrincipals)\?') { return @{StatusCode=200;Value=@{value=@(@{id=$s.Retained.setupClient;appId=$s.Retained.setupClient})}} }
-      $id=$Path.Split('/')[-1]
-      if ($Method -eq 'DELETE') {
-        if (-not $s.Graph.ContainsKey($id)) { throw 'Delete target was not an exact fixture-owned role' }
-        $s.DeleteAttempts++
-        if ($s.FailDeleteAt -eq $s.DeleteAttempts) { throw 'Synthetic provider delete failure' }
-        $s.GraphDeletes.Add($id); $s.Graph.Remove($id); return @{StatusCode=204;Value=$null}
-      }
-      if ($s.Graph.ContainsKey($id)) { return @{StatusCode=200;Value=$s.Graph[$id]} }
-      return @{StatusCode=404;Value=$null}
-    }
+    Mock Invoke-MaesterCleanupGraphRequest -ModuleName Maester-PreDownCleanup $cleanupGraphFixture
     Mock Test-MaesterCleanupCanPrompt -ModuleName Maester-PreDownCleanup { $true }
     Mock Read-Host -ModuleName Maester-PreDownCleanup { '' }
     Mock Start-Sleep -ModuleName Maester-PreDownCleanup { }
@@ -207,6 +267,36 @@ Describe 'Actual managed azd down wrappers (offline)' {
     (Invoke-HostDown PostDown @{ApprovedPlanHash=$fresh.PlanHash}).Completed | Should -BeTrue
     $s.GraphDeletes.Count | Should -Be 2
     $s.DeleteAttempts | Should -Be 3
+  }
+  It 'propagates partial cleanup to the registered pwsh process and exits zero after approved recovery' {
+    Register-MaesterExternalSetupStarted @infraArgs | Out-Null
+    Add-HostOwnedRole
+    Add-HostOwnedRole -Id 'second-role'
+    $s = $global:ManagedDownState
+    $s.ArmPresent = $false
+    $s.FailDeleteAt = 2
+    $plan = Invoke-HostDown PostDown @{PlanOnly=$true}
+
+    $failed = Invoke-RegisteredPostDownProcess $plan.PlanHash
+    $failed.Output | Should -Match 'external cleanup is incomplete'
+    $failed.ExitCode | Should -Not -Be 0
+    $failed.Provider.DeleteAttempts | Should -Be 2
+    $records = @((Read-HostJournal).records)
+    $finished = @($records | Where-Object state -eq deleted).key
+    $unfinished = @($records | Where-Object state -eq deleting).key
+    @($finished).Count | Should -Be 1
+    @($unfinished).Count | Should -Be 1
+    @($failed.Provider.GraphDeletes) | Should -Be @($finished)
+    @($failed.Provider.Graph.Keys) | Should -Be @($unfinished)
+
+    $s.Graph = $failed.Provider.Graph
+    $s.FailDeleteAt = 0
+    $fresh = Invoke-HostDown PostDown @{PlanOnly=$true}
+    $healthy = Invoke-RegisteredPostDownProcess $fresh.PlanHash
+    $healthy.ExitCode | Should -Be 0 -Because $healthy.Output
+    @($healthy.Provider.GraphDeletes) | Should -Be @($unfinished)
+    $healthy.Provider.Graph.Count | Should -Be 0
+    @((Read-HostJournal).records | Where-Object state -ne deleted).Count | Should -Be 0
   }
   It 'completes the fresh infrastructure receipt before optional postprovision setup is declined' {
     $s=$global:ManagedDownState
