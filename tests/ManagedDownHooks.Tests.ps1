@@ -102,7 +102,8 @@ $cleanup = Import-Module ./scripts/vendor/Azd.MaesterHooks/Maester-PreDownCleanu
     @{
       ExitCode = $exitCode
       GraphAuth = Test-Path (Join-Path $state.Root 'mock-graph-auth')
-      Output = $output -join "`n"
+      # Native stderr may contain terminal formatting even when captured.
+      Output = ($output -join "`n") -replace '\x1b\[[0-?]*[ -/]*[@-~]'
       Provider = Get-Content (Join-Path $state.Root 'process-provider.json') -Raw | ConvertFrom-Json -AsHashtable
     }
   }
