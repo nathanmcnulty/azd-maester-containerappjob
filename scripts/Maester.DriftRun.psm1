@@ -227,7 +227,9 @@ function Invoke-MaesterApprovedDrift {
         $config.TestResult.OutputPath = $junitPath
         $config.TestResult.OutputEncoding = 'UTF8'
         $config.TestResult.TestSuiteName = 'MaesterApprovedDrift'
-        $output = @(Invoke-Maester @MaesterInvokeParameters 2>&1)
+        $assessmentInvocationErrors = @()
+        $output = @(Invoke-Maester @MaesterInvokeParameters -ErrorVariable assessmentInvocationErrors 2>&1)
+        Assert-Maester230EntitlementReads -TestsPath $TestsPath -InvocationErrors $assessmentInvocationErrors
         if ($output.Where({ $_ -is [Management.Automation.ErrorRecord] }, 'First').Count) {
             throw (New-DriftSafeError 'drift.errorStream')
         }

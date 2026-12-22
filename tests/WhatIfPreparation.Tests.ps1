@@ -48,12 +48,12 @@ Describe 'Container production test preparation under a Continue caller' {
     $r.output|Should -Not -Match 'PREPARATION_COMPLETED|MAESTER_TEST_COMPATIBILITY_V1:'
     (Get-FileHash $r.source).Hash|Should -BeExactly $r.originalHash
   }
-  It 'does not prepare or repair the unused ordinary suite during approved drift' {
+  It 'preserves What-If source bytes in the private approved-drift copy' {
     $r=Invoke-ActualPreparation -Mode drift -Changed
     $r.exitCode|Should -Be 0
     $r.output|Should -Match 'PREPARATION_COMPLETED'
     $r.output|Should -Not -Match 'MAESTER_TEST_COMPATIBILITY_V1:'
-    Test-Path $r.destination|Should -BeFalse
+    (Get-FileHash $r.destination).Hash|Should -BeExactly $r.originalHash
     (Get-FileHash $r.source).Hash|Should -BeExactly $r.originalHash
   }
 }
