@@ -14,7 +14,7 @@ Describe 'Container Apps Job private viewer stage' {
     $arm.resources.type | Should -Be @('Microsoft.Authorization/roleAssignments', 'Microsoft.Resources/deployments')
     $publisher = $arm.resources | Where-Object type -eq 'Microsoft.Authorization/roleAssignments'
     $principal = $publisher.properties.principalId
-    foreach ($guard in 'tenantId', 'SystemAssigned', 'expectedPublisherPrincipalId', 'STORAGE_ACCOUNT_NAME', 'allowSharedKeyAccess', 'allowBlobPublicAccess', 'publicAccess', 'fail\(') {
+    foreach ($guard in 'tenantId', 'SystemAssigned', 'expectedPublisherPrincipalId', 'STORAGE_ACCOUNT_NAME', 'secretRef', 'allowSharedKeyAccess', 'allowBlobPublicAccess', 'publicAccess', 'fail\(') {
       $principal | Should -Match $guard
     }
   }

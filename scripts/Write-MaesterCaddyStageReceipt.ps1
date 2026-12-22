@@ -68,6 +68,28 @@ function Assert-ViewerStageTarget {
     }
 }
 
+function Read-VerifiedViewerPublisher {
+    $publisher = Read-ViewerArm "${jobPath}?api-version=2024-03-01"
+    if (-not (Test-ViewerScalarEqual $publisher.id $jobPath -IgnoreCase) -or -not (Test-ViewerScalarEqual $publisher.identity.type 'SystemAssigned') -or
+        -not (Test-ViewerScalarEqual $publisher.identity.principalId $ExpectedPublisherPrincipalId.ToString() -IgnoreCase) -or -not (Test-ViewerScalarEqual $publisher.identity.tenantId $TenantId.ToString() -IgnoreCase)) {
+        throw 'The exact publisher job identity no longer matches the receipt.'
+    }
+    $containers = $publisher.properties.template.containers
+    if ($containers -isnot [array] -or $containers.Count -ne 1 -or $containers[0].env -isnot [array]) {
+        throw 'The publisher must have one container with an explicit storage setting.'
+    }
+    $storageSettings = @($containers[0].env | Where-Object { Test-ViewerScalarEqual $_.name 'STORAGE_ACCOUNT_NAME' })
+    if ($storageSettings.Count -ne 1 -or -not (Test-ViewerScalarEqual $storageSettings[0].value $StorageAccountName)) {
+        throw 'The publisher storage setting does not match the selected account.'
+    }
+    $setting = $storageSettings[0]
+    if ($setting.PSObject.Properties['secretRef'] -and $null -ne $setting.secretRef -and
+        -not (Test-ViewerScalarEqual $setting.secretRef '')) {
+        throw 'The publisher storage setting must be a literal value without a secret reference.'
+    }
+    $publisher
+}
+
 function Assert-ViewerDeploymentParameters {
     param($Parameters, [System.Collections.IDictionary]$Expected)
     foreach ($key in $Expected.Keys) {
@@ -86,6 +108,7 @@ function Add-ViewerStageEvent {
 }
 
 Assert-ViewerStageTarget
+if ($Phase -eq 'Initialize') { $null = Read-VerifiedViewerPublisher }
 $receiptPathFull = [IO.Path]::GetFullPath($ReceiptPath)
 $mode = if ($Phase -eq 'Initialize') { [IO.FileMode]::CreateNew } else { [IO.FileMode]::Open }
 $receiptOptions = [IO.FileStreamOptions]@{ Mode = $mode; Access = [IO.FileAccess]::ReadWrite; Share = [IO.FileShare]::None }
@@ -108,8 +131,9 @@ try {
             Authorization = "Bearer $storageToken"; 'x-ms-version' = '2023-11-03'
             'x-ms-date' = [datetime]::UtcNow.ToString('R'); 'x-ms-meta-azdviewerstage' = $owner
         }
-        Assert-ViewerStageTarget
         try {
+            Assert-ViewerStageTarget
+            $null = Read-VerifiedViewerPublisher
             $response = Invoke-WebRequest -Uri "https://$StorageAccountName.blob.core.windows.net/viewer-projection?restype=container" `
                 -Method Put -Headers $blobHeaders -SkipHttpErrorCheck -MaximumRedirection 0
         } finally {
@@ -212,11 +236,7 @@ try {
         -not (Test-ViewerScalarEqual $child.properties.outputs.projectionContainerResourceId.value $projectionPath -IgnoreCase)) {
         throw 'Private viewer child deployment differs from the parent receipt outputs.'
     }
-    $publisher = Read-ViewerArm "${jobPath}?api-version=2024-03-01"
-    if (-not (Test-ViewerScalarEqual $publisher.id $jobPath -IgnoreCase) -or -not (Test-ViewerScalarEqual $publisher.identity.type 'SystemAssigned') -or
-        -not (Test-ViewerScalarEqual $publisher.identity.principalId $ExpectedPublisherPrincipalId.ToString() -IgnoreCase) -or -not (Test-ViewerScalarEqual $publisher.identity.tenantId $TenantId.ToString() -IgnoreCase)) {
-        throw 'The exact publisher job identity no longer matches the receipt.'
-    }
+    $publisher = Read-VerifiedViewerPublisher
     $childParameters = [ordered]@{
         managedEnvironmentResourceId = $publisher.properties.environmentId; location = $publisher.location
         storageAccountName = $StorageAccountName; storageAccountResourceId = $storagePath
