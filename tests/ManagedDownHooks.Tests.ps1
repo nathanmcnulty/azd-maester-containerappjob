@@ -57,13 +57,28 @@ foreach ($name in @('az','azd')) {
 $cleanup = Import-Module ./scripts/vendor/Azd.MaesterHooks/Maester-PreDownCleanup.psm1 -PassThru
 & $cleanup {
   $script:graphFixture = [scriptblock]::Create((Get-Content ./graph.mock -Raw))
-  function script:Assert-GraphAccess { }
-  function script:Invoke-MaesterCleanupArmRequest {
-    param($Binding,$Method,$ResourceId)
+  function script:Assert-GraphAccess { Set-Content ./mock-graph-auth 'called' }
+  function script:Get-AzCliAccessToken {
+    param($Resource,$SubscriptionId,$TenantId)
     $s = $global:ManagedDownState
-    if ($Method -ne 'GET' -or $ResourceId -notin @($s.GroupId,$s.RuntimeId)) { throw 'Unexpected ARM request' }
-    @{StatusCode=404;Value=$null}
+    if ($Resource -cne 'https://management.azure.com/' -or $SubscriptionId -cne $s.Subscription -or $TenantId -cne $s.Tenant) { throw 'Unexpected ARM token binding' }
+    'offline-arm-token'
   }
+  function script:Invoke-WebRequest {
+    param($Method,$Uri,$Headers,[switch]$SkipHttpErrorCheck,$MaximumRedirection,$ErrorAction)
+    $s = $global:ManagedDownState
+    $request = [uri]$Uri
+    if ($Method -cne 'GET' -or $request.Scheme -cne 'https' -or $request.Host -cne 'management.azure.com' -or
+        $request.AbsolutePath -cnotin @($s.GroupId,$s.RuntimeId) -or $request.Query -cnotmatch '^\?api-version=20[0-9-]+$' -or
+        $Headers.Authorization -cne 'Bearer offline-arm-token' -or $MaximumRedirection -ne 0) { throw "Unexpected ARM request $Uri" }
+    $s.ProofReads++
+    $body = if ($request.AbsolutePath -ceq $s.GroupId) { $s.GroupBody } else { $s.RuntimeBody }
+    if ($s.LoseProof -and $s.ProofReads -ge 5) { $body = '' }
+    $status = if ($s.StringStatus) { '404' } else { 404 }
+    $responseHeaders = if ($s.Continuation) { @{'x-ms-continuationtoken'='fixture'} } else { @{} }
+    @{StatusCode=$status;Content=$body;Headers=$responseHeaders}
+  }
+  function script:Invoke-RestMethod { throw 'Unexpected legacy cleanup ARM request' }
   function script:Invoke-MaesterCleanupAdoRequest { throw 'Unexpected ADO request' }
   function script:Invoke-MaesterCleanupGraphRequest {
     param($Binding,$Method,$Path)
@@ -86,6 +101,7 @@ $cleanup = Import-Module ./scripts/vendor/Azd.MaesterHooks/Maester-PreDownCleanu
     } finally { Pop-Location }
     @{
       ExitCode = $exitCode
+      GraphAuth = Test-Path (Join-Path $state.Root 'mock-graph-auth')
       Output = $output -join "`n"
       Provider = Get-Content (Join-Path $state.Root 'process-provider.json') -Raw | ConvertFrom-Json -AsHashtable
     }
@@ -144,6 +160,8 @@ Describe 'Actual managed azd down wrappers (offline)' {
     $global:ManagedDownState = @{
       Root=$root; Tenant=$tenant; Subscription=$subscription; GroupId=$groupId; RuntimeId=$runtimeId; LockId=$lockId; Principal=$principal; Group=$null; ArmPresent=$false; RuntimePresent=$false
       Values=@{ AZURE_ENV_NAME='down-test'; AZURE_TENANT_ID=$tenant; AZURE_SUBSCRIPTION_ID=$subscription; AZURE_RESOURCE_GROUP='rg-down-test'; AZURE_LOCATION='eastus2' }
+      GroupBody='{"error":{"code":"ResourceGroupNotFound"}}'; RuntimeBody='{"error":{"code":"ResourceGroupNotFound"}}'
+      ProofReads=0; LoseProof=$false; StringStatus=$false; Continuation=$false
       Locks=@($lockId); Graph=@{}; GraphDeletes=[Collections.Generic.List[string]]::new(); ArmDeletes=[Collections.Generic.List[string]]::new(); FailDeleteAt=0; DeleteAttempts=0; AuthChecks=0
       Retained=@{setupClient=$client;securityGroup='99999999-9999-4999-8999-999999999999';adoptedApplication='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'}
       Binding=@{ environmentName='down-test'; solutionName=$solution; tenantId=$tenant; subscriptionId=$subscription; resourceGroupId=$groupId; setupClientId=$client; runtimeResourceId=$runtimeId; runtimePrincipalId=$principal }
@@ -169,10 +187,12 @@ Describe 'Actual managed azd down wrappers (offline)' {
       return @{StatusCode=if($s.ArmPresent){200}else{404};Value=$s.Group}
     }
     Mock Invoke-MaesterCleanupArmRequest -ModuleName Maester-PreDownCleanup {
-      param($Binding,$Method,$ResourceId)
+      param($Binding,$Method,$ResourceId,[switch]$ReadAbsenceProof)
       if ($Method -ne 'GET') { throw 'Unreviewed ARM authorization mutation' }
       $s=$global:ManagedDownState
-      @{StatusCode=if($s.ArmPresent -or ($s.RuntimePresent -and $ResourceId -eq $s.RuntimeId)){200}else{404};Value=@{id=$ResourceId}}
+      if ($s.ArmPresent -or ($s.RuntimePresent -and $ResourceId -eq $s.RuntimeId)) { return @{StatusCode=200;Value=@{id=$ResourceId}} }
+      if ($ReadAbsenceProof) { return @{StatusCode=404;RawBody='{"error":{"code":"ResourceGroupNotFound"}}'} }
+      @{StatusCode=404;Value=$null}
     }
     Mock Assert-GraphAccess -ModuleName Maester-PreDownCleanup { $global:ManagedDownState.AuthChecks++ }
     Mock Invoke-MaesterCleanupGraphRequest -ModuleName Maester-PreDownCleanup $cleanupGraphFixture
@@ -297,6 +317,59 @@ Describe 'Actual managed azd down wrappers (offline)' {
     @($healthy.Provider.GraphDeletes) | Should -Be @($unfinished)
     $healthy.Provider.Graph.Count | Should -Be 0
     @((Read-HostJournal).records | Where-Object state -ne deleted).Count | Should -Be 0
+  }
+  It 'qualifies registered PostDown raw ARM evidence <Scenario>' -ForEach @(
+    @{Scenario='EmptyGroup';Accepted=$false}, @{Scenario='UnknownRuntime';Accepted=$false},
+    @{Scenario='WrongRuntimeTarget';Accepted=$false}, @{Scenario='OverlappingTargetKeys';Accepted=$false},
+    @{Scenario='RootMemberOverlap';Accepted=$false}, @{Scenario='DuplicateCode';Accepted=$false},
+    @{Scenario='NestedDuplicate';Accepted=$false}, @{Scenario='TargetArray';Accepted=$false},
+    @{Scenario='TargetCaseAlias';Accepted=$false}, @{Scenario='RootArray';Accepted=$false},
+    @{Scenario='StringStatus';Accepted=$false}, @{Scenario='Continuation';Accepted=$false},
+    @{Scenario='ExactRuntimeTarget';Accepted=$true}, @{Scenario='ExactMissingGroup';Accepted=$true},
+    @{Scenario='NoEcho';Accepted=$true}, @{Scenario='LostProofAfterApproval';Accepted=$false}
+  ) {
+    Register-MaesterExternalSetupStarted @infraArgs | Out-Null
+    Add-HostOwnedRole
+    $s = $global:ManagedDownState
+    $s.ArmPresent = $false
+    $runtime = $s.RuntimeId
+    $group = $s.GroupId
+    switch ($Scenario) {
+      EmptyGroup { $s.GroupBody = '' }
+      UnknownRuntime { $s.RuntimeBody = '{"error":{"code":"NotFound"}}' }
+      WrongRuntimeTarget { $s.RuntimeBody = '{"error":{"code":"ResourceNotFound","target":"' + $runtime + '-different"}}' }
+      OverlappingTargetKeys { $s.RuntimeBody = '{"error":{"code":"ResourceNotFound","Keys":["code"],"target":"' + $runtime + '-different"}}' }
+      RootMemberOverlap { $s.GroupBody = '{"Count":1,"Keys":["error"],"error":{"code":"ResourceGroupNotFound"}}' }
+      DuplicateCode { $s.RuntimeBody = '{"error":{"code":"ResourceNotFound","Code":"ResourceNotFound"}}' }
+      NestedDuplicate { $s.RuntimeBody = '{"error":{"code":"ResourceNotFound","details":[{"x":1,"X":2}]}}' }
+      TargetArray { $s.RuntimeBody = '{"error":{"code":"ResourceNotFound","target":["' + $runtime + '"]}}' }
+      TargetCaseAlias { $s.RuntimeBody = '{"error":{"code":"ResourceNotFound","Target":"' + $runtime + '"}}' }
+      RootArray { $s.GroupBody = '[{"error":{"code":"ResourceGroupNotFound"}}]' }
+      StringStatus { $s.StringStatus = $true }
+      Continuation { $s.Continuation = $true }
+      ExactRuntimeTarget { $s.RuntimeBody = '{"error":{"code":"ResourceNotFound","target":"' + $runtime + '"}}' }
+      ExactMissingGroup { $s.RuntimeBody = '{"error":{"code":"ResourceGroupNotFound","target":"' + $group + '"}}' }
+      LostProofAfterApproval { $s.LoseProof = $true }
+    }
+    $plan = Invoke-HostDown PostDown @{PlanOnly=$true}
+    $journal = Join-Path $s.Root '.azure/down-test/maester-setup-ownership.json'
+    $before = (Get-FileHash $journal).Hash
+    $observed = Invoke-RegisteredPostDownProcess $plan.PlanHash
+    if ($Accepted) {
+      $observed.ExitCode | Should -Be 0 -Because $observed.Output
+      @($observed.Provider.GraphDeletes) | Should -Be @('owned-role')
+      (Read-HostJournal).records.state | Should -BeExactly 'deleted'
+    } else {
+      $observed.ExitCode | Should -Not -Be 0
+      $observed.Output | Should -Match 'exact\s+absence\s+could\s+not\s+be\s+verified|unhandled\s+continuation'
+      $observed.GraphAuth | Should -Be ($Scenario -ceq 'LostProofAfterApproval')
+      $observed.Provider.DeleteAttempts | Should -Be 0
+      (Get-FileHash $journal).Hash | Should -BeExactly $before
+    }
+    [Console]::WriteLine((@{
+      scenario=$Scenario; exitCode=$observed.ExitCode; graphAuth=$observed.GraphAuth
+      journalPreserved=((Get-FileHash $journal).Hash -ceq $before); deletes=$observed.Provider.DeleteAttempts
+    } | ConvertTo-Json -Compress))
   }
   It 'completes the fresh infrastructure receipt before optional postprovision setup is declined' {
     $s=$global:ManagedDownState
