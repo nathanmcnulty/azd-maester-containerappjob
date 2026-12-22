@@ -39,7 +39,11 @@ in the original Maester session after the raw witness passes and preserves
 its case duration rounding, message fallbacks and native Investigate
 projection.
 
-A typed error, PowerShell error record, unexecuted assessment, or artifact
+The gate compares exact JSON bytes before classifying operational row
+evidence. Matching bytes still require healthy Native diagnostics and
+state-appropriate Pester error records. A reported pass cannot coexist
+with a failed policy row or a raw Pester assertion failure. A typed
+error, PowerShell error record, unexecuted assessment, or artifact
 mismatch stops publication. Policy findings can produce a completed
 assessment. The receipt records hashes of the checked HTML, JSON and JUnit.
 

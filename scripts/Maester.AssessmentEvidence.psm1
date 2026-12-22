@@ -293,12 +293,42 @@ function Get-Maester300ResultCounts {
       throw "assessment.v3.invalidCount.$name"
     }
   }
-  if ($counts.ErrorCount) { throw 'assessment.v3.executionErrors' }
-  if (($counts.PassedCount + $counts.FailedCount + $counts.InvestigateCount) -eq 0) {
-    throw 'assessment.v3.noExecutedControls'
-  }
 
   $counts
+}
+
+function Assert-Maester300RowHealth {
+  param([Parameter(Mandatory)]$Row)
+  if (-not $Row.PSObject.Properties['ErrorRecord']) { throw 'assessment.v3.errorRecordsMissing' }
+  $records = @($Row.ErrorRecord | Where-Object { $null -ne $_ })
+  if ($Row.Format -ceq 'Native') {
+    if ($records.Count -ne 0 -or ($Row.Result -cin @('Passed','Failed') -and $null -ne $Row.ReasonCode)) {
+      throw 'assessment.v3.unclassifiedFailure'
+    }
+    if ($Row.Diagnostics -isnot [array]) { throw 'assessment.v3.invalidNativeDiagnostics' }
+    foreach ($diagnostic in $Row.Diagnostics) {
+      # The locked native result writer distinguishes the engine's error stream
+      # with a fixed channel prefix in the structured Diagnostics field.
+      if ($diagnostic -isnot [string] -or $diagnostic.StartsWith('ERROR: ', [StringComparison]::Ordinal)) {
+        throw 'assessment.v3.invalidNativeDiagnostics'
+      }
+    }
+    return
+  }
+  # Pester's assertion marker identifies policy findings. Inspect every record:
+  # some Maester releases classify an operational error after an assertion as Failed.
+  $allowed = switch ($Row.Result) {
+    'Failed' { @('PesterAssertionFailed') }
+    'Skipped' { @('PesterTestSkipped','PesterTestInconclusive') }
+    'Investigate' { @('PesterAssertionFailed','PesterTestSkipped','PesterTestInconclusive') }
+    default { @() }
+  }
+  if ($Row.Result -ceq 'Failed' -and $records.Count -eq 0) { throw 'assessment.v3.unclassifiedFailure' }
+  foreach ($record in $records) {
+    if ($record.FullyQualifiedErrorId -isnot [string] -or $record.FullyQualifiedErrorId -cnotin $allowed) {
+      throw 'assessment.v3.unclassifiedFailure'
+    }
+  }
 }
 
 function Assert-Maester300Artifact {
@@ -327,7 +357,8 @@ function Get-MaesterPesterEngineEvidenceHash {
   param(
     [Parameter(Mandatory)][string]$Path,
     [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Rows,
-    [Parameter(Mandatory)][datetimeoffset]$InvocationStartedAt
+    [Parameter(Mandatory)][datetimeoffset]$InvocationStartedAt,
+    [Parameter(Mandatory)][string]$ReportedResult
   )
   $file = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
   if ($file -isnot [IO.FileInfo] -or $file.LinkType -or $file.Length -le 0 -or $file.Length -gt 16777216) {
@@ -423,6 +454,7 @@ function Get-MaesterPesterEngineEvidenceHash {
     if ($actual[$name] -ne $counts[$name]) { throw 'assessment.pesterEngineCountMismatch' }
   }
   if (($actual.passed + $actual.failed) -eq 0) { throw 'assessment.pesterEngineNoExecutedCases' }
+  if ($ReportedResult -ceq 'Passed' -and $actual.failed -gt 0) { throw 'assessment.v3.resultContradiction' }
   [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
 }
 
@@ -440,11 +472,9 @@ function Get-Maester300AssessmentEvidence {
   )
   $ErrorActionPreference = 'Stop'
   if ($Output.Count -ne 1 -or $Output[0] -is [Management.Automation.ErrorRecord]) { throw 'assessment.v3.unexpectedOutput' }
-  # Check typed execution errors before considering JUnit, which may record them as skips.
+  # Check typed shape before binding the exact JSON export to this result.
   $result = $Output[0]
   $counts = Get-Maester300ResultCounts $result $RunId $ExpectedTenantIds
-  if ($PesterWitnessPath -cne (Join-Path $OutputDirectory 'pester-engine.nunit3.xml')) { throw 'assessment.v3.invalidEngineWitness' }
-  $pesterEngineSha256 = Get-MaesterPesterEngineEvidenceHash -Path $PesterWitnessPath -Rows $result.Tests -InvocationStartedAt $PesterInvocationStartedAt
   $jsonPath = Join-Path $OutputDirectory 'assessment.json'
   $reportPath = Join-Path $OutputDirectory 'assessment.html'
   $equals = [StringComparer]::Ordinal
@@ -470,6 +500,17 @@ function Get-Maester300AssessmentEvidence {
   $jsonHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData(
       [Text.Encoding]::UTF8.GetBytes($json + [Environment]::NewLine)))
   $jsonHash = Assert-Maester300Artifact $jsonPath $jsonHash 'assessment.v3.jsonMismatch'
+
+  # Conflicting exports fail before interpreting operational evidence. Byte
+  # equality binds both projections, so validating the typed rows covers JSON.
+  if ($counts.ErrorCount) { throw 'assessment.v3.executionErrors' }
+  if (($counts.PassedCount + $counts.FailedCount + $counts.InvestigateCount) -eq 0) {
+    throw 'assessment.v3.noExecutedControls'
+  }
+  foreach ($row in $result.Tests) { Assert-Maester300RowHealth $row }
+  if ($result.Result -ceq 'Passed' -and $counts.FailedCount -gt 0) { throw 'assessment.v3.resultContradiction' }
+  if ($PesterWitnessPath -cne (Join-Path $OutputDirectory 'pester-engine.nunit3.xml')) { throw 'assessment.v3.invalidEngineWitness' }
+  $pesterEngineSha256 = Get-MaesterPesterEngineEvidenceHash -Path $PesterWitnessPath -Rows $result.Tests -InvocationStartedAt $PesterInvocationStartedAt -ReportedResult $result.Result
 
   # The pinned template has one report-data element, in the body after #root. The renderer
   # reads that element with getElementById and textContent. The package replaces only that

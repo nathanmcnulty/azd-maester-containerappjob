@@ -211,6 +211,44 @@ function Invoke-Maester {
         throw 'Expected a typed native error projected as JUnit skipped.'
       }
     }
+    'json-only-operational-record' {
+      $json = Get-Content -LiteralPath $jsonPath -Raw | ConvertFrom-Json
+      ($json.Tests | Where-Object Id -CEQ 'GATE.1004').ErrorRecord += [pscustomobject]@{
+        FullyQualifiedErrorId = 'Authorization_RequestDenied'
+      }
+      $json | ConvertTo-Json -Depth 5 -WarningAction SilentlyContinue | Out-File -LiteralPath $jsonPath -Encoding UTF8
+    }
+    'typed-only-operational-record' {
+      ($result.Tests | Where-Object Id -CEQ 'GATE.1004').ErrorRecord += [pscustomobject]@{
+        FullyQualifiedErrorId = 'Authorization_RequestDenied'
+      }
+    }
+    'matching-*' {
+      $finding = $result.Tests | Where-Object Id -CEQ 'GATE.1004'
+      $pass = $result.Tests | Where-Object Id -CEQ 'GATE.1003'
+      $native = $result.Tests | Where-Object Id -CEQ 'GATE.1001'
+      switch -Exact ($state.Mode) {
+        'matching-native-diagnostic' { $native.Diagnostics = @('ERROR: Synthetic operation failed') }
+        'matching-pass-with-error' {
+          $pass.ErrorRecord = @([pscustomobject]@{ FullyQualifiedErrorId = 'Authorization_RequestDenied' })
+        }
+        'matching-invalid-skip' {
+          $finding.Result = 'Skipped'
+          $result.FailedCount--
+          $result.SkippedCount++
+        }
+        'matching-unknown-result' { $finding.Result = 'UnknownFutureValue' }
+        'matching-root-pass-with-failure' { $result.Result = 'Passed' }
+        'matching-root-pass-with-investigation' {
+          $finding.Result = 'Investigate'
+          $result.FailedCount--
+          $result.InvestigateCount++
+          $result.Result = 'Passed'
+        }
+      }
+      ConvertTo-Json -InputObject $result -Depth 5 -WarningAction SilentlyContinue | Out-File -LiteralPath $jsonPath -Encoding UTF8
+      Maester\Get-MtHtmlReport -MaesterResults $result -RedactUserIdentity None | Out-File -LiteralPath $htmlPath -Encoding UTF8
+    }
     'forged-count' { $result.FailedCount = 0 }
     'root-array' {
       # Emit an array as one success-stream object.
@@ -418,6 +456,14 @@ if ($Scenario -ceq 'MissingPester') {
   if ($mismatches) { throw "Published report bytes differ from the original verified HTML at: $($mismatches -join ', ')." }
   Write-Output 'Published the original verified HTML to archive, latest and Web App after the original file was rewritten.'
   $cases = [ordered]@{
+    'matching-native-diagnostic' = 'invalidNativeDiagnostics'
+    'matching-pass-with-error' = 'unclassifiedFailure'
+    'matching-invalid-skip' = 'unclassifiedFailure'
+    'matching-unknown-result' = 'invalidRow'
+    'matching-root-pass-with-failure' = 'resultContradiction'
+    'matching-root-pass-with-investigation' = 'resultContradiction'
+    'json-only-operational-record' = 'jsonMismatch'
+    'typed-only-operational-record' = 'jsonMismatch'
     'native-error' = 'executionErrors'
     'forged-count' = 'invalidCount.FailedCount'
     'root-array' = 'invalidShape'
