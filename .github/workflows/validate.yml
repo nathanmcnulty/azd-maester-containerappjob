@@ -118,6 +118,12 @@ jobs:
           --mount type=bind,source="${{ github.workspace }}",target=/repo,readonly
           maester-runtime:validation pwsh -NoLogo -NoProfile -File /repo/tests/Invoke-Maester230Compatibility.ps1
 
+      - name: Qualify locked assessment reads and mail timing offline
+        run: >-
+          docker run --rm --network none --env POWERSHELL_TELEMETRY_OPTOUT=1 --env DOTNET_CLI_TELEMETRY_OPTOUT=1
+          --mount type=bind,source="${{ github.workspace }}",target=/repo,readonly
+          maester-runtime:validation pwsh -NoLogo -NoProfile -File /repo/tests/Invoke-Maester230LockedReadCompatibility.ps1 -UseInstalledModules
+
       - name: Qualify the unchanged approved drift suite against Maester 2.3.0
         run: >-
           docker run --rm --network none --env POWERSHELL_TELEMETRY_OPTOUT=1 --env DOTNET_CLI_TELEMETRY_OPTOUT=1

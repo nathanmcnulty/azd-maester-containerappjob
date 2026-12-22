@@ -23,7 +23,7 @@ if ($isContainer) {
     Import-Module (Join-Path $root 'scripts/Maester.AssessmentEvidence.psm1') -Force
     Import-Module (Join-Path $root 'scripts/Maester.CustomTests.psm1') -Force
     $runnerAst = [Management.Automation.Language.Parser]::ParseInput($runner, [ref]$null, [ref]$null)
-    foreach ($name in 'Initialize-MaesterAssessmentTests','Repair-MaesterWhatIfDiscovery','Repair-MaesterRecommendationDiscovery','New-MaesterMailDispatchClaim') {
+    foreach ($name in 'Initialize-MaesterAssessmentTests','Repair-MaesterWhatIfDiscovery','Repair-MaesterRecommendationDiscovery','Repair-Maester230MdiDiscovery','New-MaesterMailDispatchClaim') {
         $definition = $runnerAst.Find({
             param($node)
             $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -ceq $name
