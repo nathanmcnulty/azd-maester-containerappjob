@@ -143,7 +143,8 @@ function Invoke-RestMethod {
     [IO.File]::WriteAllText($state.OriginalReportPath, '<html>Rewritten after validation</html>')
   }
   if ($Uri -like '*/validation-receipts/*') {
-    $state.Receipt = Get-Content -LiteralPath $InFile -Raw | ConvertFrom-Json
+    $state.ReceiptJson = Get-Content -LiteralPath $InFile -Raw
+    $state.Receipt = $state.ReceiptJson | ConvertFrom-Json
   } elseif ($ContentType -ceq 'application/gzip') {
     $gzip = [IO.Compression.GZipStream]::new([IO.File]::OpenRead($InFile), [IO.Compression.CompressionMode]::Decompress)
     try {
@@ -529,7 +530,7 @@ if ($Scenario -ceq 'MissingPester') {
     $expectedModules[$name] = ($lock.packages | Where-Object name -CEQ $name).version
   }
   $expectedRun = $state.CandidateRun
-  $null = Assert-Maester300OfflineReceipt -Json ($receipt | ConvertTo-Json -Depth 10 -Compress) `
+  $null = Assert-Maester300OfflineReceipt -Json $state.ReceiptJson `
     -ReceiptUri 'https://offline.blob.core.windows.net/archive/validation-receipts/offline-execution.json' `
     -ExecutionName 'offline-execution' -RunId $expectedRun -NotBefore $state.CandidateStartedAfter `
     -ExpectedSource $expectedSource -ExpectedModules $expectedModules -StorageAccount 'offline' -WebApp 'offline' -FilesByUri $files
