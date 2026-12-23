@@ -571,6 +571,14 @@ function Compress-GzipFile {
   }
 }
 
+function Assert-Maester300PublishedReport {
+  param([uri]$Uri, [hashtable]$Headers, [string]$Path, [string]$ExpectedSha256, [switch]$Archive)
+  $null = Invoke-WebRequest -Method Get -Uri $Uri -Headers $Headers -OutFile $Path -MaximumRedirection 0 -ErrorAction Stop
+  if ((Get-Maester300ReportDigest -Path $Path -Archive:$Archive) -cne $ExpectedSha256) {
+    throw 'assessment.v3.reportReadbackMismatch'
+  }
+}
+
 function Publish-WebAppContent {
   [CmdletBinding(DefaultParameterSetName = 'File')]
   param(
@@ -635,6 +643,11 @@ $WebAppName = $env:WEB_APP_NAME
 $WebAppResourceGroupName = $env:WEB_APP_RESOURCE_GROUP_NAME
 $ExportContainer = 'archive'
 $DashboardContainer = 'latest'
+
+if ($EnableMaester300Evidence -and -not $ValidateRuntimeOnly -and ($StorageAccountName -cnotmatch '^[a-z0-9]{3,24}\z' -or
+    ($WebAppName -and ($WebAppName -cnotmatch '^[a-z0-9][a-z0-9-]{0,58}[a-z0-9]\z' -or -not $WebAppResourceGroupName)))) {
+  throw 'assessment.v3.reportDestinationInvalid'
+}
 
 if ($EnableCaddyViewerProjection) {
   $viewerTenant = [guid]::Empty
@@ -1092,9 +1105,14 @@ if ($EnableApprovedDrift) {
 }
 elseif ($EnableMaester300Evidence) {
   $verifiedReportBytes = $null
+  $enabledWorkloads = @(
+    if ($includeAzure) { 'Azure' }
+    if ($includeExchange) { 'ExchangeOnline'; 'SecurityCompliance' }
+    if ($includeTeams) { 'Teams' }
+  )
   $assessmentEvidence = Get-Maester300AssessmentEvidence -Output $maesterOutput -RunId $candidateRunId `
     -OutputDirectory $tempRoot -JunitPath $junitPath -PesterWitnessPath $pesterWitnessPath -PesterInvocationStartedAt $pesterInvocationStartedAt -ExpectedTenantIds $candidateTenantIds `
-    -VerifiedReportBytes ([ref]$verifiedReportBytes) -ErrorAction Stop
+    -EnabledWorkloads $enabledWorkloads -VerifiedReportBytes ([ref]$verifiedReportBytes) -ErrorAction Stop
 }
 else {
   $outputHtmlPath = Join-Path $tempRoot 'assessment.html'
@@ -1161,7 +1179,7 @@ if (-not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
   $storageToken = Get-PlainToken -ResourceUrl 'https://storage.azure.com/'
   $timestamp = Get-Date -Format 'yyyy-MM-dd-HHmmss'
 
-  $datedArchiveBlob = "maester-report-$timestamp.html.gz"
+  $datedArchiveBlob = if ($EnableMaester300Evidence) { "maester-report-$executionName-$candidateRunId.html.gz" } else { "maester-report-$timestamp.html.gz" }
   $compressedArchivePath = Join-Path -Path $tempRoot -ChildPath $datedArchiveBlob
   try {
     Compress-GzipFile @reportSource -OutputPath $compressedArchivePath
@@ -1170,6 +1188,7 @@ if (-not [string]::IsNullOrWhiteSpace($StorageAccountName)) {
     Write-Output "Uploaded archived report (gzip): $datedArchiveBlob"
   }
   catch {
+    if ($EnableMaester300Evidence) { throw 'assessment.v3.archivePublicationFailed' }
     $publication.Archive = 'Failed'
     Write-Warning "Archive upload failed: $($_.Exception.Message)"
   }
@@ -1195,6 +1214,21 @@ if (-not [string]::IsNullOrWhiteSpace($WebAppName) -and -not [string]::IsNullOrW
 elseif (-not [string]::IsNullOrWhiteSpace($WebAppName)) {
   $publication.WebApp = 'Failed'
   Write-Warning "WEB_APP_NAME is set to '$WebAppName' but WEB_APP_RESOURCE_GROUP_NAME is missing. Skipping Web App content publish."
+}
+
+if ($EnableMaester300Evidence) {
+  $readbackPath = Join-Path $tempRoot 'report-readback'
+  $blobHeaders = @{ Authorization = "Bearer $storageToken"; 'x-ms-version' = '2021-12-02' }
+  $blobBase = "https://$StorageAccountName.blob.core.windows.net"
+  $expected = @{ Path = $readbackPath; ExpectedSha256 = $assessmentEvidence.ReportSha256 }
+  Assert-Maester300PublishedReport @expected -Uri "$blobBase/archive/$datedArchiveBlob" -Headers $blobHeaders -Archive
+  Assert-Maester300PublishedReport @expected -Uri "$blobBase/latest/latest.html" -Headers $blobHeaders
+  $assessmentEvidence.ReportReadback = [ordered]@{ StorageAccount = $StorageAccountName; ArchiveBlob = $datedArchiveBlob; LatestBlob = 'latest.html'; WebApp = $null }
+  if ($WebAppName) {
+    $webHeaders = @{ Authorization = "Bearer $(Get-PlainToken -ResourceUrl 'https://management.azure.com/')" }
+    Assert-Maester300PublishedReport @expected -Uri "https://$WebAppName.scm.azurewebsites.net/api/vfs/site/wwwroot/index.html" -Headers $webHeaders
+    $assessmentEvidence.ReportReadback.WebApp = $WebAppName
+  }
 }
 
 # Publish only a sanitized, execution-specific attestation. Detailed reports and

@@ -145,6 +145,31 @@ function Assert-EvidenceStrings {
   }
 }
 
+function ConvertFrom-MaesterEvidenceReceipt {
+  param([string]$Json)
+  if ($Json.Length -gt 16384) { throw 'oversized' }
+  # JsonDocument rejects malformed input; enumerate properties to reject
+  # duplicate keys rather than allowing last-key-wins coercion.
+  $doc = [Text.Json.JsonDocument]::Parse($Json)
+  try {
+    $stack = [Collections.Generic.Stack[Text.Json.JsonElement]]::new()
+    $stack.Push($doc.RootElement)
+    while ($stack.Count) {
+      $element = $stack.Pop()
+      if ($element.ValueKind -eq [Text.Json.JsonValueKind]::Object) {
+        $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($property in $element.EnumerateObject()) {
+          if (-not $names.Add($property.Name)) { throw 'duplicate' }
+          $stack.Push($property.Value)
+        }
+      }
+      elseif ($element.ValueKind -eq [Text.Json.JsonValueKind]::Array) { foreach ($item in $element.EnumerateArray()) { $stack.Push($item) } }
+    }
+  }
+  finally { $doc.Dispose() }
+  return ConvertFrom-Json -InputObject $Json -AsHashtable -DateKind String -ErrorAction Stop
+}
+
 function Assert-MaesterValidationReceipt {
   [CmdletBinding()]
   param(
@@ -159,27 +184,7 @@ function Assert-MaesterValidationReceipt {
   )
   $ErrorActionPreference = 'Stop'
   try {
-    if ($Json.Length -gt 16384) { throw 'oversized' }
-    # JsonDocument rejects malformed input; enumerate properties to reject
-    # duplicate keys rather than allowing last-key-wins coercion.
-    $doc = [Text.Json.JsonDocument]::Parse($Json)
-    try {
-      $stack = [Collections.Generic.Stack[Text.Json.JsonElement]]::new()
-      $stack.Push($doc.RootElement)
-      while ($stack.Count) {
-        $element = $stack.Pop()
-        if ($element.ValueKind -eq [Text.Json.JsonValueKind]::Object) {
-          $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-          foreach ($property in $element.EnumerateObject()) {
-            if (-not $names.Add($property.Name)) { throw 'duplicate' }
-            $stack.Push($property.Value)
-          }
-        }
-        elseif ($element.ValueKind -eq [Text.Json.JsonValueKind]::Array) { foreach ($item in $element.EnumerateArray()) { $stack.Push($item) } }
-      }
-    }
-    finally { $doc.Dispose() }
-    $r = ConvertFrom-Json -InputObject $Json -AsHashtable -DateKind String -ErrorAction Stop
+    $r = ConvertFrom-MaesterEvidenceReceipt $Json
     Assert-EvidenceObject $r @('SchemaVersion','Kind','ExecutionName','StartedAt','CompletedAt','Source','Runtime','Assessment','Publication')
     Assert-EvidenceObject $r.Source @('RunnerSha256','GateSha256','PackageLockSha256')
     Assert-EvidenceObject $r.Runtime @('PowerShell','DotNet','Edition','OS','Architecture','Modules')
@@ -220,6 +225,144 @@ function Assert-MaesterValidationReceipt {
     $r
   }
   catch { throw 'validation.receiptInvalidOrMismatched' }
+}
+
+function Get-Maester300ReportDigest {
+  param([string]$Path, [switch]$Archive)
+  $file = Get-Item -LiteralPath $Path -ErrorAction Stop
+  if ($file -isnot [IO.FileInfo] -or $file.LinkType -or $file.Length -le 0 -or $file.Length -gt 32MB) {
+    throw 'assessment.v3.reportReadbackInvalid'
+  }
+  $stream = $file.OpenRead()
+  try {
+    $first = $stream.ReadByte()
+    $second = $stream.ReadByte()
+    $stream.Position = 0
+    $compressed = $Archive -and $first -eq 31 -and $second -eq 139
+    $reader = if ($compressed) {
+      [IO.Compression.GZipStream]::new($stream, [IO.Compression.CompressionMode]::Decompress, $true)
+    } else { $stream }
+    try {
+      $hasher = [Security.Cryptography.IncrementalHash]::CreateHash([Security.Cryptography.HashAlgorithmName]::SHA256)
+      try {
+        $buffer = [byte[]]::new(64KB)
+        $total = 0L
+        while (($size = $reader.Read($buffer, 0, $buffer.Length)) -gt 0) {
+          $total += $size
+          if ($total -gt 32MB) { throw 'assessment.v3.reportReadbackInvalid' }
+          $hasher.AppendData($buffer, 0, $size)
+        }
+        if (-not $total) { throw 'assessment.v3.reportReadbackInvalid' }
+        return [Convert]::ToHexString($hasher.GetHashAndReset()).ToLowerInvariant()
+      } finally { $hasher.Dispose() }
+    } finally { if ($compressed) { $reader.Dispose() } }
+  } finally { $stream.Dispose() }
+}
+
+function Assert-Maester300OfflineReceipt {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][string]$Json,
+    [Parameter(Mandatory)][string]$ReceiptUri,
+    [Parameter(Mandatory)][ValidatePattern('\A[a-z0-9][a-z0-9-]{0,127}\z')][string]$ExecutionName,
+    [Parameter(Mandatory)][guid]$RunId,
+    [Parameter(Mandatory)][datetimeoffset]$NotBefore,
+    [datetimeoffset]$Now = [datetimeoffset]::UtcNow,
+    [Parameter(Mandatory)][Collections.IDictionary]$ExpectedSource,
+    [Parameter(Mandatory)][Collections.IDictionary]$ExpectedModules,
+    [Parameter(Mandatory)][ValidatePattern('\A[a-z0-9]{3,24}\z')][string]$StorageAccount,
+    [ValidatePattern('\A[a-z0-9][a-z0-9-]{0,58}[a-z0-9]\z')][string]$WebApp,
+    [ValidateSet('Azure','ExchangeOnline','SecurityCompliance','Teams',IgnoreCase=$false)][string[]]$ExpectedWorkloads = @(),
+    [Parameter(Mandatory)][Collections.IDictionary]$FilesByUri
+  )
+  $ErrorActionPreference = 'Stop'
+  try {
+    $r = ConvertFrom-MaesterEvidenceReceipt $Json
+    Assert-EvidenceObject $r @('SchemaVersion','Kind','ExecutionName','StartedAt','CompletedAt','Source','Runtime','Assessment','Publication')
+    Assert-EvidenceStrings $r @('Kind','ExecutionName','StartedAt','CompletedAt')
+    if ((Get-EvidenceCount $r.SchemaVersion) -ne 1 -or $r.Kind -cne 'MaesterContainer300Assessment' -or
+        $r.ExecutionName -cne $ExecutionName -or $RunId -eq [guid]::Empty) { throw 'identity' }
+    $started = [datetimeoffset]::ParseExact($r.StartedAt, 'o', [Globalization.CultureInfo]::InvariantCulture)
+    $completed = [datetimeoffset]::ParseExact($r.CompletedAt, 'o', [Globalization.CultureInfo]::InvariantCulture)
+    if ($started -lt $NotBefore -or $completed -lt $started -or $completed -gt $Now) { throw 'time' }
+
+    Assert-EvidenceObject $r.Source @('RunnerSha256','GateSha256','PackageLockSha256')
+    Assert-EvidenceStrings $r.Source @($r.Source.Keys)
+    foreach ($name in $r.Source.Keys) {
+      if ($r.Source[$name] -cnotmatch '\A[a-f0-9]{64}\z' -or $r.Source[$name] -cne $ExpectedSource[$name]) { throw 'source' }
+    }
+    Assert-EvidenceObject $r.Runtime @('PowerShell','DotNet','Edition','OS','Architecture','Modules')
+    Assert-EvidenceStrings $r.Runtime @('PowerShell','DotNet','Edition','OS','Architecture')
+    $moduleNames = @('Az.Accounts','Microsoft.Graph.Authentication','Pester','Maester','DnsClient-PS')
+    if ('ExchangeOnline' -cin $ExpectedWorkloads -or 'SecurityCompliance' -cin $ExpectedWorkloads) { $moduleNames += 'ExchangeOnlineManagement' }
+    if ('Teams' -cin $ExpectedWorkloads) { $moduleNames += 'MicrosoftTeams' }
+    Assert-EvidenceObject $ExpectedModules $moduleNames
+    Assert-EvidenceStrings $ExpectedModules $moduleNames
+    Assert-EvidenceObject $r.Runtime.Modules @($ExpectedModules.Keys)
+    Assert-EvidenceStrings $r.Runtime.Modules @($ExpectedModules.Keys)
+    if ($r.Runtime.PowerShell -cne '7.6.6' -or ([version]$r.Runtime.DotNet).Major -ne 10 -or
+        $r.Runtime.Edition -cne 'Core' -or $r.Runtime.OS -cne 'Linux' -or $r.Runtime.Architecture -cne 'X64' -or
+        $r.Runtime.Modules['Maester'] -cne '3.0.0' -or $r.Runtime.Modules['Pester'] -cne '6.2.0') { throw 'runtime' }
+    foreach ($name in $ExpectedModules.Keys) {
+      if ($r.Runtime.Modules[$name] -cne $ExpectedModules[$name]) { throw 'modules' }
+    }
+
+    $a = $r.Assessment
+    $hashFields = @('ReportSha256','JsonSha256','JunitSha256','PesterEngineSha256')
+    Assert-EvidenceObject $a (@('Outcome','Counts','RunId','Coverage','ReportReadback') + $hashFields)
+    Assert-EvidenceStrings $a (@('Outcome','RunId') + $hashFields)
+    if ($a.Outcome -cne 'Completed' -or $a.RunId -cne $RunId.ToString('D')) { throw 'run' }
+    foreach ($name in $hashFields) {
+      if ($a[$name] -cnotmatch '\A[a-f0-9]{64}\z') { throw 'hash' }
+    }
+    $states = @('PassedCount','FailedCount','ErrorCount','InvestigateCount','SkippedCount','NotRunCount')
+    Assert-EvidenceObject $a.Counts ($states + 'TotalCount')
+    $sum = 0L
+    foreach ($name in $states) { $sum += Get-EvidenceCount $a.Counts[$name] }
+    $executed = $a.Counts.PassedCount + $a.Counts.FailedCount
+    if ($a.Counts.ErrorCount -ne 0 -or $sum -ne (Get-EvidenceCount $a.Counts.TotalCount) -or $executed -lt 2 -or
+        ($executed + $a.Counts.InvestigateCount) -lt 3) { throw 'counts' }
+    Assert-EvidenceObject $a.Coverage @('Core','Workloads')
+    Assert-EvidenceObject $a.Coverage.Core @('MT.1068','MT.1069')
+    Assert-EvidenceStrings $a.Coverage.Core @('MT.1068','MT.1069')
+    foreach ($id in $a.Coverage.Core.Keys) {
+      if ($a.Coverage.Core[$id] -cnotin @('Passed','Failed')) { throw 'core' }
+    }
+    foreach ($state in 'Passed','Failed') {
+      if (@($a.Coverage.Core.Values | Where-Object { $_ -ceq $state }).Count -gt $a.Counts[$state + 'Count']) { throw 'coreCounts' }
+    }
+    Assert-EvidenceObject $a.Coverage.Workloads $ExpectedWorkloads
+    foreach ($name in $ExpectedWorkloads) {
+      $count = Get-EvidenceCount $a.Coverage.Workloads[$name]
+      if ($count -lt 1 -or $count -gt $executed) { throw 'workloads' }
+    }
+
+    $blobBase = "https://$StorageAccount.blob.core.windows.net"
+    $archive = "maester-report-$ExecutionName-$RunId.html.gz"
+    $archiveUri = "$blobBase/archive/$archive"
+    $latestUri = "$blobBase/latest/latest.html"
+    $destinations = @($archiveUri, $latestUri)
+    if ($WebApp) { $destinations += "https://$WebApp.scm.azurewebsites.net/api/vfs/site/wwwroot/index.html" }
+    Assert-EvidenceObject $r.Publication @('Archive','Latest','WebApp','Mail')
+    Assert-EvidenceStrings $r.Publication @('Archive','Latest','WebApp','Mail')
+    if ($r.Publication.Archive -cne 'Published' -or $r.Publication.Latest -cne 'Published' -or $r.Publication.Mail -cne 'Disabled' -or
+        $r.Publication.WebApp -cne $(if ($WebApp) { 'Published' } else { 'Disabled' })) { throw 'publication' }
+    Assert-EvidenceObject $a.ReportReadback @('StorageAccount','ArchiveBlob','LatestBlob','WebApp')
+    Assert-EvidenceStrings $a.ReportReadback @('StorageAccount','ArchiveBlob','LatestBlob')
+    if ($ReceiptUri -cne "$blobBase/archive/validation-receipts/$ExecutionName.json" -or
+        $a.ReportReadback.StorageAccount -cne $StorageAccount -or $a.ReportReadback.ArchiveBlob -cne $archive -or
+        $a.ReportReadback.LatestBlob -cne 'latest.html' -or
+        $(if ($WebApp) { $a.ReportReadback.WebApp -isnot [string] -or $a.ReportReadback.WebApp -cne $WebApp } else { $null -ne $a.ReportReadback.WebApp })) {
+      throw 'destination'
+    }
+    Assert-EvidenceObject $FilesByUri $destinations
+    Assert-EvidenceStrings $FilesByUri $destinations
+    foreach ($uri in $destinations) {
+      $digest = Get-Maester300ReportDigest -Path $FilesByUri[$uri] -Archive:($uri -ceq $archiveUri)
+      if ($digest -cne $a.ReportSha256) { throw 'report' }
+    }
+    return $r
+  } catch { throw 'validation.candidateReceiptInvalidOrMismatched' }
 }
 
 function Get-Maester300ResultCounts {
@@ -458,6 +601,46 @@ function Get-MaesterPesterEngineEvidenceHash {
   [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
 }
 
+function Get-Maester300Coverage {
+  param($Rows, [string[]]$EnabledWorkloads, [string]$ModuleBase)
+
+  $catalogPath = Join-Path $ModuleBase 'Maester.TestCatalog.json'
+  $catalogBytes = [IO.File]::ReadAllBytes($catalogPath)
+  if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($catalogBytes)) -cne
+      'DC4546EECD832CA249893D7FF64211AA89FFCF7DB6FEF7194CB0300964AAED0A') {
+    throw 'assessment.coverageCatalogMismatch'
+  }
+  $catalog = [Text.Encoding]::UTF8.GetString($catalogBytes).TrimStart([char]0xFEFF) | ConvertFrom-Json
+  $entries = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+  foreach ($entry in $catalog.Tests) {
+    if ($entry.Format -ceq 'Native' -and -not $entry.InstanceSource) { $entries.Add($entry.Id, $entry) }
+  }
+  $core = [ordered]@{}
+  $workloads = [ordered]@{}
+  foreach ($workload in $EnabledWorkloads) { $workloads[$workload] = 0 }
+  foreach ($row in $Rows) {
+    $entry = $null
+    if (-not $entries.TryGetValue($row.Id, [ref]$entry)) { continue }
+    if (-not [string]::Equals($row.Format, $entry.Format, [StringComparison]::Ordinal) -or
+        $row.PSObject.Properties['Source']?.Value -isnot [string] -or
+        -not [string]::Equals($row.Source, $entry.Source, [StringComparison]::Ordinal) -or
+        $row.PSObject.Properties['ScriptBlockFile']?.Value -isnot [string] -or
+        -not [string]::Equals($row.ScriptBlockFile, $entry.File, [StringComparison]::Ordinal)) {
+      throw 'assessment.coverageProvenanceMismatch'
+    }
+    if ($row.Result -cnotin @('Passed', 'Failed')) { continue }
+    if ($row.Id -cin @('MT.1068', 'MT.1069')) { $core[$row.Id] = $row.Result }
+    foreach ($workload in $EnabledWorkloads) {
+      if ($workload -cin @($entry.Service)) { $workloads[$workload]++ }
+    }
+  }
+  if ($core.Count -ne 2) { throw 'assessment.coreCoverageMissing' }
+  foreach ($workload in $EnabledWorkloads) {
+    if ($workloads[$workload] -eq 0) { throw "assessment.workloadCoverageMissing:$workload" }
+  }
+  [pscustomobject]@{ Core = $core; Workloads = $workloads }
+}
+
 function Get-Maester300AssessmentEvidence {
   [CmdletBinding()]
   param(
@@ -468,6 +651,7 @@ function Get-Maester300AssessmentEvidence {
     [Parameter(Mandatory)][string]$PesterWitnessPath,
     [Parameter(Mandatory)][datetimeoffset]$PesterInvocationStartedAt,
     [string[]]$ExpectedTenantIds,
+    [string[]]$EnabledWorkloads = @(),
     [ref]$VerifiedReportBytes
   )
   $ErrorActionPreference = 'Stop'
@@ -525,7 +709,7 @@ function Get-Maester300AssessmentEvidence {
   $html = Maester\Get-MtHtmlReport -MaesterResults $result -RedactUserIdentity None
   $expectedHtmlHash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($html + [Environment]::NewLine))
   $file = Get-Item -LiteralPath $reportPath
-  if ($file -isnot [IO.FileInfo] -or $file.LinkType -or $file.Length -le 0) { throw 'assessment.v3.invalidReportFile' }
+  if ($file -isnot [IO.FileInfo] -or $file.LinkType -or $file.Length -le 0 -or $file.Length -gt 32MB) { throw 'assessment.v3.invalidReportFile' }
   $htmlBytes = [IO.File]::ReadAllBytes($reportPath)
   $htmlHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($htmlBytes))
   if ($htmlHash -cne [Convert]::ToHexString($expectedHtmlHash)) { throw 'assessment.v3.htmlMismatch' }
@@ -539,10 +723,12 @@ function Get-Maester300AssessmentEvidence {
   } $result $JunitPath
   $junitHash = (Get-FileHash -LiteralPath $JunitPath).Hash.ToLowerInvariant()
 
+  $coverage = Get-Maester300Coverage -Rows $result.Tests -EnabledWorkloads $EnabledWorkloads -ModuleBase $maester.ModuleBase
+
   # Return the snapshot separately so the evidence object can be serialized safely.
   if ($null -ne $VerifiedReportBytes) { $VerifiedReportBytes.Value = $htmlBytes }
   [ordered]@{
-    Outcome = 'Completed'; Counts = $counts; RunId = $RunId
+    Outcome = 'Completed'; Counts = $counts; RunId = $RunId; Coverage = $coverage
     ReportSha256 = $htmlHash.ToLowerInvariant(); JsonSha256 = $jsonHash; JunitSha256 = $junitHash; PesterEngineSha256 = $pesterEngineSha256
   }
 }
@@ -591,4 +777,4 @@ function Assert-Maester230EntitlementReads {
   }
 }
 
-Export-ModuleMember -Function Assert-Maester230EntitlementReads, Get-MaesterTestResultCounts, Get-Maester300AssessmentEvidence, Get-MaesterEvidenceSource, Get-MaesterAssessmentEvidence, Assert-MaesterValidationReceipt
+Export-ModuleMember -Function Assert-Maester230EntitlementReads, Get-MaesterTestResultCounts, Get-Maester300AssessmentEvidence, Assert-Maester300OfflineReceipt, Get-Maester300ReportDigest, Get-MaesterEvidenceSource, Get-MaesterAssessmentEvidence, Assert-MaesterValidationReceipt

@@ -74,6 +74,28 @@ digest. This change can be reviewed and run independently of merging #68.
 - [Function App #51 at the reviewed head](https://github.com/nathanmcnulty/azd-maester-functionapp/tree/f4902d6d4ee8295503f8176cb2a40b7c3cb11837)
 - [Azure DevOps #46](https://github.com/nathanmcnulty/azd-maester-azuredevops/pull/46)
 
+The candidate requires executed native MT.1068 and MT.1069 and at least one
+executed singleton native control for each enabled workload. The Exchange
+option requires both Exchange Online and Security & Compliance coverage. A passed or failed policy evaluation counts as executed.
+The pinned catalog binds each qualifying control to its origin and script file;
+the exact exported JSON must agree with the typed rows before coverage is
+accepted. The mixed profile still requires the independent Pester witness.
+
+Before writing a candidate success receipt, the runner reads the execution-
+and invocation-specific archive, latest HTML, and configured Web App SCM file
+using its existing tokens and compares decoded bytes to the verified HTML
+SHA-256. An unreadable or changed destination prevents a success receipt.
+A failed readback can leave report writes in place. The candidate receipt
+records the coverage and exact readback destinations.
+
+The explicit `Assert-Maester300OfflineReceipt` function accepts independently
+recorded execution and run IDs, time window, source and module pins, enabled
+workloads, storage and optional Web App names, and a URI-to-file map for the
+downloaded reports. It compares the receipt and downloaded bytes against those
+inputs without Azure access or job dispatch. The operator supplies the
+acquisition provenance for the local files. Native private destination access
+and authenticated acquisition remain rollout requirements.
+
 ## Remaining qualification
 
 - **ACR and runtime delivery.** Build and smoke-test the candidate ACR

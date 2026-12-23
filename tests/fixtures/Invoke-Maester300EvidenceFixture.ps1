@@ -11,12 +11,12 @@ Import-Module "$PSHOME/Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell
 Import-Module "$PSHOME/Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1"
 $env:PSModulePath = "$Root/modules:$PSHOME/Modules"
 if ([Environment]::ProcessPath -cne "$Root/engine/pwsh" -or $PSVersionTable.PSVersion.ToString() -cne '7.6.6') {
-  throw 'Unexpected qualification engine.'
+  throw "Unexpected qualification engine: $([Environment]::ProcessPath) vs $Root/engine/pwsh, $($PSVersionTable.PSVersion)."
 }
 # Load the actual candidate modules once, then keep the fixture's command
 # overrides in place when the runner requests the same exact imports.
 $lock = Get-Content -LiteralPath "$Root/candidate/runtime-packages.lock.json" -Raw | ConvertFrom-Json
-foreach ($name in 'Az.Accounts','Microsoft.Graph.Authentication','Pester','Maester','DnsClient-PS') {
+foreach ($name in 'Az.Accounts','Microsoft.Graph.Authentication','Pester','Maester','DnsClient-PS','ExchangeOnlineManagement','MicrosoftTeams') {
   if ($name -ceq 'Pester' -and $Scenario -ceq 'MissingPester') { continue }
   $version = ($lock.packages | Where-Object name -CEQ $name).version
   Import-Module "$Root/modules/$name/$version/$name.psd1"
@@ -25,6 +25,7 @@ foreach ($name in 'Az.Accounts','Microsoft.Graph.Authentication','Pester','Maest
 function Import-Module {
   [CmdletBinding()]
   param($Name, $RequiredVersion, [switch]$Force)
+  if ($Name -ceq 'MicrosoftTeams' -and -not $RequiredVersion -and (Get-Module MicrosoftTeams)) { return }
   if ($RequiredVersion) {
     $loaded = @(Get-Module -Name $Name)
     if ($loaded.Count -ne 1 -or $loaded[0].Version -ne [version]$RequiredVersion) {
@@ -110,6 +111,24 @@ function Get-AzContext {
   if ($state.Mode -ceq 'azure-tenant-mismatch') { [pscustomobject]@{ Tenant = @{ Id = $fixtureTenant } } }
 }
 function Connect-MgGraph { [CmdletBinding()] param([switch]$Identity,[switch]$NoWelcome) $state.Auth++ }
+function Invoke-MgGraphRequest {
+  param($Method,$Uri)
+  if ($Method -cne 'GET' -or $Uri -cne 'https://graph.microsoft.com/v1.0/domains') { throw 'Unexpected Graph fixture read.' }
+  @{value=@(@{isInitial=$true;id='offline.example.test'})}
+}
+function Invoke-EvidenceExchangeConnection {
+  param([switch]$ManagedIdentity,$ShowBanner,$ConnectionUri,$Organization)
+  if (-not $ManagedIdentity -or ($ConnectionUri -and $ConnectionUri -cne 'https://ps.compliance.protection.outlook.com/powershell-liveid/')) {
+    throw 'Unexpected Exchange fixture connection.'
+  }
+}
+function Invoke-EvidenceTeamsConnection {
+  param([switch]$Identity,$TenantId)
+  if (-not $Identity) { throw 'Unexpected Teams fixture connection.' }
+}
+# Aliases take precedence over the optional modules' exported commands.
+Set-Alias -Name Connect-ExchangeOnline -Value Invoke-EvidenceExchangeConnection -Scope Global
+Set-Alias -Name Connect-MicrosoftTeams -Value Invoke-EvidenceTeamsConnection -Scope Global
 function Get-AzAccessToken {
   param($ResourceUrl, [switch]$AsSecureString)
   [pscustomobject]@{ Token = (ConvertTo-SecureString -String 'offline' -AsPlainText -Force) }
@@ -143,6 +162,33 @@ function Invoke-RestMethod {
     $state.PublishedReports[$destination] = $bytes
     $state.PublishedHashes.Add([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)))
   }
+}
+
+function Invoke-WebRequest {
+  [CmdletBinding()]
+  param($Method,$Uri,$Headers,$OutFile,$MaximumRedirection)
+  if ($Method -cne 'Get' -or $MaximumRedirection -ne 0 -or $Headers.Authorization -cne 'Bearer offline') {
+    throw 'Unexpected fixture readback request.'
+  }
+  $destination = switch -Regex ($Uri.ToString()) {
+    '^https://offline[.]blob[.]core[.]windows[.]net/archive/maester-report-offline-execution-[a-f0-9-]+[.]html[.]gz$' { 'Archive' }
+    '^https://offline[.]blob[.]core[.]windows[.]net/latest/latest[.]html$' { 'Latest' }
+    '^https://offline[.]scm[.]azurewebsites[.]net/api/vfs/site/wwwroot/index[.]html$' { 'WebApp' }
+    default { throw 'Unexpected fixture readback destination.' }
+  }
+  if (-not $state.Uploads.Contains($Uri.ToString())) { throw 'Readback did not use the exact written destination.' }
+  $bytes = $state.PublishedReports[$destination]
+  if ($state.Mode -ceq "tamper-${destination}") {
+    $bytes = [byte[]]$bytes.Clone()
+    $bytes[0] = $bytes[0] -bxor 1
+  }
+  if ($destination -ceq 'Archive') {
+    $stream = [IO.File]::Create($OutFile)
+    try {
+      $gzip = [IO.Compression.GZipStream]::new($stream, [IO.Compression.CompressionMode]::Compress, $true)
+      try { $gzip.Write($bytes) } finally { $gzip.Dispose() }
+    } finally { $stream.Dispose() }
+  } else { [IO.File]::WriteAllBytes($OutFile, $bytes) }
 }
 
 function Edit-FixtureReportField {
@@ -181,6 +227,7 @@ function Invoke-Maester {
   if ((Get-Module Maester).Path -cne "$Root/modules/Maester/3.0.0/Maester.psm1") { throw 'Wrong Maester module.' }
   if (Microsoft.Graph.Authentication\Get-MgContext) { throw 'Offline qualification requires an empty Graph context.' }
   if ((Get-Module Pester).Path -cne "$Root/modules/Pester/6.2.0/Pester.psm1") { throw 'Wrong Pester module.' }
+  $state.CandidateRun = [guid]$Config.Metadata.RunId
   $parameters = @{} + $PSBoundParameters
   $parameters.Path = $tests
   $parameters.ExcludeTestId = @('GATE.1002')
@@ -197,6 +244,38 @@ function Invoke-Maester {
   $jsonPath = Join-Path $OutputFolder 'assessment.json'
   $htmlPath = Join-Path $OutputFolder 'assessment.html'
   $pesterWitnessPath = $PesterConfiguration.TestResult.OutputPath.Value
+
+  # The exact locked engine produces the Pester witness. Synthetic native rows
+  # stand in for provider-derived controls and carry the locked catalog identities.
+  if ($state.Mode -cin @('policy','clean','rewrite-after-validation','coverage-core-skipped','coverage-provenance','coverage-workload-missing','coverage-exchange-missing','coverage-teams-missing','coverage-workload-valid','tamper-Archive','tamper-Latest','tamper-WebApp')) {
+    $catalog = Get-Content -LiteralPath "$Root/modules/Maester/3.0.0/Maester.TestCatalog.json" -Raw | ConvertFrom-Json
+    $controls = @($catalog.Tests | Where-Object Id -CIn @('MT.1068','MT.1069'))
+    $workloads = switch ($state.Mode) {
+      'coverage-workload-valid' { 'Azure'; 'ExchangeOnline'; 'SecurityCompliance'; 'Teams' }
+      'coverage-exchange-missing' { 'ExchangeOnline' }
+    }
+    foreach ($workload in $workloads) {
+      $controls += $catalog.Tests | Where-Object {
+        $_.Format -ceq 'Native' -and -not $_.InstanceSource -and $workload -cin $_.Service
+      } | Select-Object -First 1
+    }
+    foreach ($control in $controls) {
+      $skipped = $state.Mode -ceq 'coverage-core-skipped' -and $control.Id -ceq 'MT.1068'
+      $outcome = if ($skipped) { 'Skipped' }
+      elseif ($state.Mode -ceq 'coverage-workload-valid' -and $control.Id -ceq 'MT.1069') { 'Failed' }
+      else { 'Passed' }
+      $source = if ($state.Mode -ceq 'coverage-provenance') { 'fixture-other' } else { $control.Source }
+      $result.Tests += [pscustomobject]@{
+        Id=$control.Id; Name=$control.Title; Block='Catalog fixture'; Title=$control.Title
+        Format='Native'; Result=$outcome; Source=$source; ScriptBlockFile=$control.File
+        Diagnostics=@(); ErrorRecord=@(); ReasonCode=$(if ($skipped) { 'ServiceNotConnected' }); ReasonDetail=$null
+      }
+      $result.TotalCount++
+      $result.($outcome + 'Count')++
+    }
+    ConvertTo-Json -InputObject $result -Depth 5 -WarningAction SilentlyContinue | Out-File -LiteralPath $jsonPath -Encoding UTF8
+    Maester\Get-MtHtmlReport -MaesterResults $result -RedactUserIdentity None | Out-File -LiteralPath $htmlPath -Encoding UTF8
+  }
 
   switch -Wildcard ($state.Mode) {
     'native-error' {
@@ -411,29 +490,61 @@ if ($Scenario -ceq 'MissingPester') {
   }
   Write-Output 'Rejected typed PesterNotAvailable evidence.'
 } else {
+  $env:STORAGE_ACCOUNT_NAME = $null
+  $runtimeOutput = @(& $runner -ValidateRuntimeOnly -EnableMaester300Evidence)
+  $runtime = $runtimeOutput[-1] | ConvertFrom-Json
+  if ($runtime.validation -cne 'runtime-only' -or $runtime.modules.Maester -cne '3.0.0' -or $state.Auth -or $state.Uploads.Count) {
+    throw 'Candidate runtime-only check reached assessment or failed to bind the module.'
+  }
+  Assert-Rejected 'missing-storage' 'assessment.v3.reportDestinationInvalid'
+  if ($state.Auth) { throw 'Missing candidate destination reached authentication.' }
+  $env:STORAGE_ACCOUNT_NAME = 'offline'
   $state.Mode = 'policy'
+  $state.CandidateStartedAfter = [datetimeoffset]::UtcNow
   $null = & $runner -EnableMaester300Evidence
   $receipt = $state.Receipt
   if ($state.Uploads.Count -ne 4 -or $receipt.Kind -cne 'MaesterContainer300Assessment' -or
       $receipt.Assessment.PesterEngineSha256 -cnotmatch '^[a-f0-9]{64}$' -or
-      $receipt.Assessment.Counts.PassedCount -ne 2 -or $receipt.Assessment.Counts.FailedCount -ne 1 -or
+      $receipt.Assessment.Counts.PassedCount -ne 4 -or $receipt.Assessment.Counts.FailedCount -ne 1 -or
       $receipt.Assessment.Counts.InvestigateCount -ne 1 -or $receipt.Assessment.Counts.SkippedCount -ne 1 -or $receipt.Assessment.Counts.NotRunCount -ne 1) {
     throw 'Expected mixed policy evidence, three reports and one receipt.'
   }
   if ($state.PublishedHashes.Count -ne 3 -or @($state.PublishedHashes | Where-Object { $_ -ine $receipt.Assessment.ReportSha256 }).Count) {
     throw 'Published report bytes differ from the attested HTML.'
   }
+  $files = [ordered]@{}
+  $downloads = [ordered]@{
+    Archive = "https://offline.blob.core.windows.net/archive/$($receipt.Assessment.ReportReadback.ArchiveBlob)"
+    Latest = 'https://offline.blob.core.windows.net/latest/latest.html'
+    WebApp = 'https://offline.scm.azurewebsites.net/api/vfs/site/wwwroot/index.html'
+  }
+  foreach ($name in $downloads.Keys) {
+    $path = Join-Path $Root "offline-download-$name"
+    Invoke-WebRequest -Method Get -Uri $downloads[$name] -OutFile $path -Headers @{Authorization='Bearer offline'} -MaximumRedirection 0
+    $files[$downloads[$name]] = $path
+  }
+  $expectedSource = Get-MaesterEvidenceSource -ScriptsRoot "$Root/candidate" -LockPath "$Root/candidate/runtime-packages.lock.json"
+  $expectedModules = [ordered]@{}
+  foreach ($name in 'Az.Accounts','Microsoft.Graph.Authentication','Pester','Maester','DnsClient-PS') {
+    $expectedModules[$name] = ($lock.packages | Where-Object name -CEQ $name).version
+  }
+  $expectedRun = $state.CandidateRun
+  $null = Assert-Maester300OfflineReceipt -Json ($receipt | ConvertTo-Json -Depth 10 -Compress) `
+    -ReceiptUri 'https://offline.blob.core.windows.net/archive/validation-receipts/offline-execution.json' `
+    -ExecutionName 'offline-execution' -RunId $expectedRun -NotBefore $state.CandidateStartedAfter `
+    -ExpectedSource $expectedSource -ExpectedModules $expectedModules -StorageAccount 'offline' -WebApp 'offline' -FilesByUri $files
+  Write-Output 'Independent offline consumer accepted the actual candidate receipt and three exact downloaded files.'
   Write-Output 'Accepted mixed Native/Pester results with policy and Investigate findings.'
   $state.Mode = 'clean'
   $state.Uploads.Clear()
   $state.PublishedHashes.Clear()
   $null = & $runner -EnableMaester300Evidence
   $counts = $state.Receipt.Assessment.Counts
-  if ($state.Uploads.Count -ne 4 -or $counts.PassedCount -ne 2 -or
+  if ($state.Uploads.Count -ne 4 -or $counts.PassedCount -ne 4 -or
       $counts.FailedCount -ne 0 -or $counts.InvestigateCount -ne 0 -or $counts.ErrorCount -ne 0) {
     throw 'Expected a clean publication with executed passes.'
   }
-  Write-Output 'Accepted a clean run with two passes and zero Failed, Investigate or Error rows.'
+  Write-Output 'Accepted a clean run with four passes and zero Failed, Investigate or Error rows.'
   $state.Mode = 'rewrite-after-validation'
   $state.Uploads.Clear()
   $state.PublishedHashes.Clear()
@@ -455,6 +566,45 @@ if ($Scenario -ceq 'MissingPester') {
   }
   if ($mismatches) { throw "Published report bytes differ from the original verified HTML at: $($mismatches -join ', ')." }
   Write-Output 'Published the original verified HTML to archive, latest and Web App after the original file was rewritten.'
+  Assert-Rejected 'coverage-core-skipped' 'assessment.coreCoverageMissing'
+  Assert-Rejected 'coverage-provenance' 'assessment.coverageProvenanceMismatch'
+  $env:INCLUDE_AZURE = 'true'
+  try {
+    Assert-Rejected 'coverage-workload-missing' 'assessment.workloadCoverageMissing:Azure'
+    $env:INCLUDE_AZURE = $null
+    $env:INCLUDE_EXCHANGE = 'true'
+    Assert-Rejected 'coverage-exchange-missing' 'assessment.workloadCoverageMissing:SecurityCompliance'
+    $env:INCLUDE_EXCHANGE = $null
+    $env:INCLUDE_TEAMS = 'true'
+    Assert-Rejected 'coverage-teams-missing' 'assessment.workloadCoverageMissing:Teams'
+    $env:INCLUDE_AZURE = 'true'
+    $env:INCLUDE_EXCHANGE = 'true'
+    $state.Mode = 'coverage-workload-valid'
+    $state.Uploads.Clear()
+    $state.Receipt = $null
+    $null = & $runner -EnableMaester300Evidence
+    $coverage = $state.Receipt.Assessment.Coverage.Workloads
+    foreach ($workload in 'Azure','ExchangeOnline','SecurityCompliance','Teams') {
+      if ($coverage.$workload -lt 1) { throw "Expected an executed fixture control for $workload." }
+    }
+    if ($state.Receipt.Assessment.Coverage.Core.'MT.1068' -cne 'Passed' -or
+        $state.Receipt.Assessment.Coverage.Core.'MT.1069' -cne 'Failed' -or
+        $state.Receipt.Assessment.ReportReadback.WebApp -cne 'offline') { throw 'Expected coverage and readback receipt.' }
+    Write-Output 'Qualified required core, all enabled workload coverage, and digest readback.'
+  } finally {
+    $env:INCLUDE_AZURE = $null
+    $env:INCLUDE_EXCHANGE = $null
+    $env:INCLUDE_TEAMS = $null
+  }
+  foreach ($destination in 'Archive','Latest','WebApp') {
+    $state.Mode = "tamper-${destination}"
+    $state.Uploads.Clear()
+    $state.Receipt = $null
+    try { $null = & $runner -EnableMaester300Evidence; throw 'Accepted different destination bytes.' }
+    catch { if ($_.Exception.Message -cne 'assessment.v3.reportReadbackMismatch') { throw } }
+    if ($null -ne $state.Receipt -or $state.Uploads.Count -ne 3) { throw 'Readback failure emitted a success receipt.' }
+    Write-Output "Rejected changed $destination bytes without a success receipt."
+  }
   $cases = [ordered]@{
     'matching-native-diagnostic' = 'invalidNativeDiagnostics'
     'matching-pass-with-error' = 'unclassifiedFailure'
