@@ -146,12 +146,15 @@ function Assert-EvidenceStrings {
 }
 
 function ConvertFrom-MaesterEvidenceReceipt {
-  param([string]$Json)
+  param([string]$Json, [switch]$RequireObject)
   if ($Json.Length -gt 16384) { throw 'oversized' }
   # JsonDocument rejects malformed input; enumerate properties to reject
   # duplicate keys rather than allowing last-key-wins coercion.
   $doc = [Text.Json.JsonDocument]::Parse($Json)
   try {
+    if ($RequireObject -and $doc.RootElement.ValueKind -ne [Text.Json.JsonValueKind]::Object) {
+      throw 'validation.receiptShape'
+    }
     $stack = [Collections.Generic.Stack[Text.Json.JsonElement]]::new()
     $stack.Push($doc.RootElement)
     while ($stack.Count) {
@@ -277,7 +280,7 @@ function Assert-Maester300OfflineReceipt {
   )
   $ErrorActionPreference = 'Stop'
   try {
-    $r = ConvertFrom-MaesterEvidenceReceipt $Json
+    $r = ConvertFrom-MaesterEvidenceReceipt $Json -RequireObject
     Assert-EvidenceObject $r @('SchemaVersion','Kind','ExecutionName','StartedAt','CompletedAt','Source','Runtime','Assessment','Publication')
     Assert-EvidenceStrings $r @('Kind','ExecutionName','StartedAt','CompletedAt')
     if ((Get-EvidenceCount $r.SchemaVersion) -ne 1 -or $r.Kind -cne 'MaesterContainer300Assessment' -or
@@ -334,7 +337,7 @@ function Assert-Maester300OfflineReceipt {
     Assert-EvidenceObject $a.Coverage.Workloads $ExpectedWorkloads
     foreach ($name in $ExpectedWorkloads) {
       $count = Get-EvidenceCount $a.Coverage.Workloads[$name]
-      if ($count -lt 1 -or $count -gt $executed) { throw 'workloads' }
+      if ($count -lt 1 -or $count -gt ($executed - 2)) { throw 'workloads' }
     }
 
     $blobBase = "https://$StorageAccount.blob.core.windows.net"

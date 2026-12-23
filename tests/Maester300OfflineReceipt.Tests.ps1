@@ -56,9 +56,9 @@ Describe 'Explicit offline 3.0 receipt validation' {
   It 'rejects <Case>' -ForEach @(
     @{Case='wrong-receipt-origin'}, @{Case='wrong-file-origin'}, @{Case='missing-web-file'},
     @{Case='wrong-execution'}, @{Case='wrong-run'}, @{Case='wrong-source'}, @{Case='wrong-runtime'},
-    @{Case='stale'}, @{Case='wrong-kind'}, @{Case='duplicate'}, @{Case='array-digest'},
+    @{Case='stale'}, @{Case='wrong-kind'}, @{Case='duplicate'}, @{Case='singleton-root-array'}, @{Case='array-digest'},
     @{Case='wrong-archive'}, @{Case='wrong-latest'}, @{Case='wrong-web'}, @{Case='wrong-storage'},
-    @{Case='missing-core'}, @{Case='skipped-core'}, @{Case='zero-workload'}, @{Case='wrong-workload'},
+    @{Case='missing-core'}, @{Case='skipped-core'}, @{Case='zero-workload'}, @{Case='wrong-workload'}, @{Case='impossible-workload-count'},
     @{Case='array-tally'}, @{Case='count-contradiction'}, @{Case='no-independent-case'}, @{Case='missing-witness'}, @{Case='mail'},
     @{Case='wrong-archive-bytes'}, @{Case='oversized-decoded-archive'}, @{Case='wrong-latest-bytes'}, @{Case='wrong-web-bytes'}
   ) {
@@ -80,6 +80,7 @@ Describe 'Explicit offline 3.0 receipt validation' {
       'missing-core' { $receipt.Assessment.Coverage.Core.Remove('MT.1068') }
       'skipped-core' { $receipt.Assessment.Coverage.Core['MT.1068'] = 'Skipped' }
       'zero-workload' { $receipt.Assessment.Coverage.Workloads.Azure = 0 }
+      'impossible-workload-count' { $receipt.Assessment.Coverage.Workloads.Azure = 4 }
       'wrong-workload' { $receipt.Assessment.Coverage.Workloads = @{ Teams=1 } }
       'array-tally' { $receipt.Assessment.Coverage.Workloads.Azure = @(1) }
       'count-contradiction' { $receipt.Assessment.Counts.FailedCount = 0; $receipt.Assessment.Counts.PassedCount = 4 }
@@ -102,6 +103,7 @@ Describe 'Explicit offline 3.0 receipt validation' {
     }
     $json = $receipt | ConvertTo-Json -Depth 10 -Compress
     if ($Case -ceq 'duplicate') { $json = '{"kind":"other",' + $json.Substring(1) }
+    if ($Case -ceq 'singleton-root-array') { $json = "[$json]" }
     { Assert-Maester300OfflineReceipt @argsForReceipt -Json $json } | Should -Throw 'validation.candidateReceiptInvalidOrMismatched'
   }
 }
