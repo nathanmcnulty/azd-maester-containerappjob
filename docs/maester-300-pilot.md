@@ -17,21 +17,25 @@ stable 3.0.0 package without allowing prereleases.
 
 ## Reproduce the local pilot
 
+For the outer non-ACR bootstrap and explicit ACR command, use the
+[offline packaging checks](../review/packaging/README.md). The older mixed
+assessment fixture below exercises the inner launcher only.
+
 Use a fresh PowerShell 7.6.6 process on Linux x64. In a scratch artifact
-directory, place every exact Gallery package from `runtime-packages.lock.json`
-as `<name>.<version>.nupkg`, substituting Maester 3.0.0. The public Gallery
+directory, place every exact Gallery package from `review/packaging/candidate.lock.json`
+as `<name>.<version>.nupkg`. The public Gallery
 package endpoint is `https://www.powershellgallery.com/api/v2/package/<name>/<version>`.
 Add the [official PowerShell 7.6.6 Linux x64 archive](https://github.com/PowerShell/PowerShell/releases/tag/v7.6.6)
 under its original filename. Run:
 
 ```sh
-pwsh -NoProfile -NonInteractive -File tests/Invoke-Maester300Pilot.ps1 -PackageDirectory /path/to/artifacts
+pwsh -NoProfile -NonInteractive -File tests/Invoke-Maester300Pilot.ps1 -EnableMaester300Evidence -PackageDirectory /path/to/artifacts
 ```
 
 Run the fixture in a network-disabled environment if available. The pilot
 uses local artifacts, builds two private bundles with the production staging
 and ZIP code, checks byte identity, expands using the production allowlist,
-and runs the launcher with `-ValidateRuntimeOnly` before authentication. It
+and runs the launcher with `-ValidateRuntimeOnly -EnableMaester300Evidence` before authentication. It
 rechecks the unpacked bundle's PowerShell archive against the pinned SHA-256
 and uses that engine to install the locked modules and run both assessments.
 Each assessment starts in a fresh process with its own scratch HOME and XDG

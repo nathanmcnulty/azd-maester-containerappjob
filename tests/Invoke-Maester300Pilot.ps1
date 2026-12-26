@@ -1,10 +1,12 @@
 #Requires -Version 7.6
 [CmdletBinding()]
 param(
+  [switch]$EnableMaester300Evidence,
   [Parameter(Mandatory)][string]$PackageDirectory
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not $EnableMaester300Evidence) { throw 'package.optIn' }
 $PackageDirectory = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $project = Split-Path $PSScriptRoot -Parent
 Import-Module "$project/scripts/Maester-RuntimeFiles.psm1" -Force
@@ -16,12 +18,12 @@ try {
   $candidate = "$root/candidate"
   $null = New-Item -ItemType Directory -Path $candidate
   Copy-Item -LiteralPath "$project/scripts" -Destination $candidate -Recurse
-  $lock = Get-Content -LiteralPath "$project/runtime-packages.lock.json" -Raw | ConvertFrom-Json
-  $maester = @($lock.packages | Where-Object name -CEQ 'Maester')
-  if ($maester.Count -ne 1 -or $maester[0].version -cne '2.3.0') { throw 'Expected the reviewed production rollback pin 2.3.0.' }
-  $maester[0].version = '3.0.0'
-  $maester[0].sha256 = '56803C2BFE4091DD25F9A3E2BE5B946805DDC8794D08C24C9835B096EF663C10'
-  $lock | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$candidate/runtime-packages.lock.json"
+  $lock = "$project/review/packaging/candidate.lock.json"
+  if ((Get-FileHash -LiteralPath "$project/runtime-packages.lock.json").Hash -ine
+      '581f9fee92a73ff7a5897bc276441654538057983dc74fe8a517cc371d1a6705' -or
+      (Get-FileHash -LiteralPath $lock).Hash -ine
+      '7f153e39568c7da4269f2c091cfd582faa36cd2a11d928c2cca4f2edb75d9ff2') { throw 'package.pin' }
+  Copy-Item -LiteralPath $lock -Destination "$candidate/runtime-packages.lock.json"
 
   $archive = Join-Path $PackageDirectory 'powershell-7.6.6-linux-x64.tar.gz'
   $bundles = foreach ($iteration in 1..2) {
@@ -40,7 +42,7 @@ try {
   $runtime = "$root/runtime"
 
   # A deliberately narrow production entry point returns before authentication.
-  $receipt = @(& /bin/sh "$runtime/Start-MaesterContainerJob.sh" nonacr -ValidateRuntimeOnly)
+  $receipt = @(& /bin/sh "$runtime/Start-MaesterContainerJob.sh" nonacr -ValidateRuntimeOnly -EnableMaester300Evidence)
   if ($LASTEXITCODE -ne 0) { throw "Candidate runtime-only bootstrap failed (exit $LASTEXITCODE)." }
   $text = $receipt -join "`n"
   $start = $text.IndexOf("{`n")

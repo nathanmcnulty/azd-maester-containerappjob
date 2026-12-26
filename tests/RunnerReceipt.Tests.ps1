@@ -3,6 +3,17 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     $repo = Split-Path $PSScriptRoot -Parent
     $importModuleCommand = Get-Command Import-Module -CommandType Cmdlet
     $getModuleCommand = Get-Command Get-Module -CommandType Cmdlet
+    # Capture only the commands actually exposed by the repository module.
+    $priorEvidence = Get-Module Maester.AssessmentEvidence |
+      Where-Object Path -CEQ (Join-Path $repo 'scripts/Maester.AssessmentEvidence.psm1')
+    $priorExports = @(
+      if ($priorEvidence) {
+        foreach ($name in $priorEvidence.ExportedFunctions.Keys) {
+          $bound = Get-Command $name -CommandType Function -ErrorAction SilentlyContinue
+          if ([object]::ReferenceEquals($bound.Module,$priorEvidence)) { $name }
+        }
+      }
+    )
     . (Join-Path $PSScriptRoot 'fixtures/AssessmentEvidence.ps1')
     $staged = Join-Path $TestDrive 'mounted'
     New-Item -ItemType Directory $staged | Out-Null
@@ -110,6 +121,15 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     foreach ($name in $envNames) { [Environment]::SetEnvironmentVariable($name,$savedEnv[$name]) }
   }
   AfterAll {
+    # The import mock loads a private copy globally. Leave the repository
+    # module alone when a later receipt suite resolves its own Pester mocks.
+    $ownedPath = Join-Path $staged 'Maester.AssessmentEvidence.psm1'
+    foreach ($loaded in (& $getModuleCommand -Name Maester.AssessmentEvidence)) {
+      if ($loaded.Path -ceq $ownedPath) { Remove-Module -ModuleInfo $loaded -Force -ErrorAction Stop }
+    }
+    if ($priorExports.Count) {
+      & $importModuleCommand -ModuleInfo $priorEvidence -Function $priorExports -Global -ErrorAction Stop
+    }
     foreach ($name in $savedFunctions.Keys) {
       Remove-Item "function:$name" -ErrorAction SilentlyContinue
       if ($savedFunctions[$name]) { Set-Item "function:global:$name" $savedFunctions[$name] }
