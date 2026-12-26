@@ -231,13 +231,22 @@ function Assert-MaesterValidationReceipt {
 }
 
 function Get-Maester300ReportDigest {
-  param([string]$Path, [switch]$Archive)
+  param([string]$Path, [switch]$Archive, [ref]$Snapshot)
   $file = Get-Item -LiteralPath $Path -ErrorAction Stop
   if ($file -isnot [IO.FileInfo] -or $file.LinkType -or $file.Length -le 0 -or $file.Length -gt 32MB) {
     throw 'assessment.v3.reportReadbackInvalid'
   }
   $stream = $file.OpenRead()
   try {
+    # The offline reader parses the exact bytes hashed here, without reopening the file.
+    if ($null -ne $Snapshot) {
+      if ($Archive) { throw 'assessment.v3.reportReadbackInvalid' }
+      $bytes = [byte[]]::new($file.Length)
+      $stream.ReadExactly($bytes, 0, $bytes.Length)
+      if ($stream.ReadByte() -ne -1) { throw 'assessment.v3.reportReadbackInvalid' }
+      $Snapshot.Value = $bytes
+      return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+    }
     $first = $stream.ReadByte()
     $second = $stream.ReadByte()
     $stream.Position = 0
@@ -261,6 +270,189 @@ function Get-Maester300ReportDigest {
     } finally { if ($compressed) { $reader.Dispose() } }
   } finally { $stream.Dispose() }
 }
+
+function Assert-Maester300PilotRow {
+  param($Rows, [string]$File)
+  $equals = [StringComparer]::Ordinal
+  # Require the exact candidate case, including its ID and private file.
+  $pester = @($Rows | Where-Object Format -CEQ 'Pester')
+  if ($pester.Count -ne 1 -or -not $equals.Equals($pester[0].Source, 'Custom') -or
+      -not $equals.Equals($pester[0].Id, 'CAJ.3001') -or
+      -not $equals.Equals($pester[0].Name, 'CAJ.3001: Pinned catalog and report template match Maester 3.0.0') -or
+      -not $equals.Equals($pester[0].ScriptBlockFile, $file) -or $pester[0].Result -cne 'Passed' -or
+      $null -ne $pester[0].ParentId -or $null -ne $pester[0].InstanceId) {
+    throw 'assessment.pesterMembershipMismatch'
+  }
+}
+
+function Get-Maester300OfflinePins {
+  # Each digest covers one ordinal-sorted record per native catalog entry.
+  # The locked qualification regenerates all eight from the pinned catalog.
+  @{
+    Template = '7ADAC152B617DEDE727DD268D45A887F13AAA21E410911FEBE2F09C109B05F22'
+    'Graph' = '42C928171A63921D5324082D9EC0F73ACC581441F5188A3C8C38D8D1BE08D704'
+    'Graph+Azure' = 'EA738B90907962EC247DE21DB60DC25C7BF8E97C89DEE2367C74DB8EB578C4FE'
+    'Graph+ExchangeOnline+SecurityCompliance' = '69EC663E0EBA4ED6641744FBD605EACA4FBDB735D90E11369394E571D685A270'
+    'Graph+Azure+ExchangeOnline+SecurityCompliance' = 'B2DBF174B51D58343790DED7940A66642985AC2670F70CE95AFCB39A934821EF'
+    'Graph+Teams' = '8547EB29B243D2EA851B8ECD5050A768D05CCA68CAE6CF259F9E82B193D8715B'
+    'Graph+Azure+Teams' = 'A5B2C008D9974EF5043965A169FAF6BD278DB8F3F3F1D88DAB490057C39A9245'
+    'Graph+ExchangeOnline+SecurityCompliance+Teams' = '1C44EBA43D8BA21284765CC453D39A5EB58A9B8FFF58876D587DF309BD8A3B23'
+    'Graph+Azure+ExchangeOnline+SecurityCompliance+Teams' = 'F7D28107195CDFA79005C26EC4BA68BB210D19B18331EFE0B2229EA0DD1039EB'
+  }
+}
+
+# The locked exporter replaces exactly one data element and adds a final LF.
+# Restore that element and verify the entire template, including its renderer.
+function Read-Maester300OfflineReport {
+  param([byte[]]$Bytes, [string]$TemplateHash)
+  $utf8 = [Text.UTF8Encoding]::new($false, $true)
+  $html = $utf8.GetString($Bytes)
+  $open = '<script type="application/octet-stream" id="maester-report-data" data-encoding="gzip+base64">'
+  $placeholder = '<script id="maester-report-data" type="application/json">const testResults={EndOfJson:"EndOfJson"}</script>'
+  $start = $html.IndexOf($open, [StringComparison]::Ordinal)
+  if ($start -lt 0 -or -not $html.EndsWith("`n", [StringComparison]::Ordinal)) { throw 'template' }
+  $offset = $start + $open.Length
+  $close = '</script>'
+  $end = $html.IndexOf($close, $offset, [StringComparison]::Ordinal)
+  if ($end -le $offset) { throw 'payload' }
+  $template = $html.Remove($html.Length - 1).Remove($start, $end + $close.Length - $start).Insert($start, $placeholder)
+  if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($utf8.GetBytes($template))) -cne $TemplateHash) {
+    throw 'template'
+  }
+
+  $encoded = $html.Substring($offset, $end - $offset)
+  $data = [Convert]::FromBase64String($encoded)
+  if ($data.Length -lt 18 -or -not [StringComparer]::Ordinal.Equals($encoded, [Convert]::ToBase64String($data))) {
+    throw 'payload'
+  }
+  $inputStream = [IO.MemoryStream]::new($data, $false)
+  $decoded = [IO.MemoryStream]::new()
+  try {
+    $gzip = [IO.Compression.GZipStream]::new($inputStream, [IO.Compression.CompressionMode]::Decompress)
+    try {
+      $buffer = [byte[]]::new(64KB)
+      while (($n = $gzip.Read($buffer, 0, $buffer.Length)) -gt 0) {
+        if ($decoded.Length + $n -gt 32MB) { throw 'oversized' }
+        $decoded.Write($buffer, 0, $n)
+      }
+    } finally { $gzip.Dispose() }
+    if ($decoded.Length -ne [BitConverter]::ToUInt32($data, $data.Length - 4)) { throw 'payload' }
+    $json = $utf8.GetString($decoded.GetBuffer(), 0, $decoded.Length)
+  } finally { $inputStream.Dispose(); $decoded.Dispose() }
+
+  # Reject duplicate names and root arrays before PowerShell can collapse them.
+  $options = [Text.Json.JsonDocumentOptions]@{ AllowDuplicateProperties = $false }
+  $doc = [Text.Json.JsonDocument]::Parse($json, $options)
+  try {
+    if ($doc.RootElement.ValueKind -ne [Text.Json.JsonValueKind]::Object) { throw 'payload' }
+  } finally { $doc.Dispose() }
+  ConvertFrom-Json -InputObject $json -DateKind Utc -ErrorAction Stop
+}
+
+function Assert-Maester300ReportSummary {
+  param([byte[]]$Bytes, $Assessment, [string[]]$Workloads, $Runtime, $Started, $Completed)
+  $pins = Get-Maester300OfflinePins
+  $report = Read-Maester300OfflineReport $Bytes $pins.Template
+  $counts = Get-Maester300ResultCounts -Result $report -RunId $Assessment.RunId
+  foreach ($key in $counts.Keys) {
+    if ($counts[$key] -ne $Assessment.Counts[$key]) { throw 'counts' }
+  }
+  $equals = [StringComparer]::Ordinal
+  if ($counts.InvestigateCount -or $counts.ErrorCount -or
+      ($report.Result -ceq 'Failed') -ne ($counts.FailedCount -gt 0) -or
+      [datetimeoffset]$report.ExecutedAt -lt $Started -or [datetimeoffset]$report.ExecutedAt -gt $Completed -or
+      -not $equals.Equals($report.PowerShellInfo.Version, $Runtime.PowerShell) -or
+      -not $equals.Equals($report.PowerShellInfo.Edition, $Runtime.Edition) -or
+      -not $equals.Equals($report.Selection.BuiltIn, 'All') -or
+      $report.Selection.ExcludeTag -isnot [array] -or $report.Selection.ExcludeTag.Length -ne 2 -or
+      -not $equals.Equals($report.Selection.ExcludeTag[0], 'Preview') -or
+      -not $equals.Equals($report.Selection.ExcludeTag[1], 'LongRunning') -or
+      $report.PSObject.Properties['Tenants'] -or $report.PSObject.Properties['Attachments']) { throw 'report' }
+
+  $folder = $report.OutputFiles.OutputFolder
+  if ($folder -isnot [string] -or -not $folder.StartsWith('/') -or
+      -not $equals.Equals($report.OutputFiles.OutputFolderFileName, 'assessment') -or
+      -not $equals.Equals($report.OutputFiles.OutputHtmlFile, "$folder/assessment.html") -or
+      -not $equals.Equals($report.OutputFiles.OutputJsonFile, "$folder/assessment.json")) { throw 'report' }
+  if (-not $equals.Equals($report.SystemInfo.OSPlatform, $Runtime.OS) -or
+      -not $equals.Equals($report.MaesterConfig.ModuleVersion, $Runtime.Modules.Maester) -or
+      -not $equals.Equals($report.MaesterConfig.Metadata.RunId, $Assessment.RunId) -or
+      $report.LoadedModules -isnot [array]) { throw 'runtime' }
+  foreach ($name in $Runtime.Modules.Keys) {
+    $loaded = @($report.LoadedModules | Where-Object Name -EQ $name)
+    if ($loaded.Count -ne 1 -or -not $equals.Equals($loaded[0].Version, $Runtime.Modules[$name])) { throw 'modules' }
+  }
+  foreach ($field in 'IncludeTag','UnknownIds','Superseded') {
+    if ($report.Selection.$field -isnot [array] -or $report.Selection.$field.Length) { throw 'selection' }
+  }
+  $pilot = "$folder/profile/Custom/Pilot.Tests.ps1"
+  $paths = $report.PesterConfig.Run.Path
+  $witness = $report.PesterConfig.TestResult
+  if ($paths -isnot [array] -or $paths.Length -ne 1 -or -not $equals.Equals($paths[0], $pilot) -or
+      $witness.Enabled -isnot [bool] -or -not $witness.Enabled -or
+      -not $equals.Equals($witness.OutputFormat, 'NUnit3') -or
+      -not $equals.Equals($witness.OutputPath, "$folder/pester-engine.nunit3.xml")) { throw 'pester' }
+  Assert-Maester300PilotRow -Rows $report.Tests -File $pilot
+  Assert-Maester300ReportInventory -Rows $report.Tests -Workloads $Workloads -Coverage $Assessment.Coverage -Pins $pins
+}
+
+function Assert-Maester300ReportInventory {
+  param($Rows, [string[]]$Workloads, $Coverage, $Pins)
+  $equals = [StringComparer]::Ordinal
+
+  # Collapse expanded siblings to one catalog identity. A report can show
+  # consistent siblings or an empty marker, but cannot attest to discovery.
+  $inventory = [Collections.Generic.Dictionary[string,string]]::new($equals)
+  $expanded = [Collections.Generic.HashSet[string]]::new($equals)
+  $executed = @{}
+  foreach ($name in $Workloads) { $executed[$name] = 0 }
+  foreach ($row in $Rows) {
+    if ($row.Format -ceq 'Pester') { continue }
+    if ($row.Source -isnot [string] -or $row.ScriptBlockFile -isnot [string] -or
+        $row.Lifecycle -isnot [string] -or $row.Service -isnot [array] -or $row.Diagnostics -isnot [array]) { throw 'native' }
+    foreach ($service in $row.Service) { if ($service -isnot [string]) { throw 'service' } }
+    foreach ($diagnostic in $row.Diagnostics) {
+      if ($diagnostic -isnot [string] -or $diagnostic.StartsWith('ERROR: ', [StringComparison]::Ordinal)) { throw 'diagnostic' }
+    }
+    $family = $null -ne $row.ParentId
+    $child = $null -ne $row.InstanceId
+    $id = if ($family) { $row.ParentId } else { $row.Id }
+    if ($family -and $row.ParentId -isnot [string]) { throw 'parent' }
+    if ($child) {
+      if (-not $family -or -not $equals.Equals($row.Id, $row.InstanceId) -or
+          -not $row.Id.StartsWith("$id.", [StringComparison]::Ordinal) -or $row.Id.Length -le $id.Length + 1) { throw 'child' }
+    } elseif (-not $equals.Equals($id, $row.Id)) { throw 'parent' }
+
+    $decision = 'Run'
+    if ($row.Result -ceq 'NotRun') {
+      if ($child -or $row.ReasonCode -cnotin 'ExcludedById','Preview','LongRunning') { throw 'omission' }
+      $decision = $row.ReasonCode
+    } elseif ($row.Result -ceq 'Skipped') {
+      if (-not $family -or $child -or -not $equals.Equals($row.ReasonCode, 'NoInstances')) { throw 'empty' }
+    } else {
+      if ($family -ne $child -or $null -ne $row.ReasonCode) { throw 'execution' }
+      if ($id -cin 'MT.1068','MT.1069' -and $row.Result -cne $Coverage.Core[$id]) { throw 'core' }
+      if (-not $family) {
+        foreach ($name in $Workloads) { if ($name -cin $row.Service) { $executed[$name]++ } }
+      }
+    }
+    $record = ConvertTo-Json -Compress -InputObject @($id,$row.Source,$row.ScriptBlockFile,$row.Lifecycle,$family,$decision,$row.Service)
+    if (-not $inventory.TryAdd($id, $record)) {
+      if (-not $child -or -not $expanded.Contains($id) -or -not $equals.Equals($inventory[$id], $record)) { throw 'siblings' }
+    }
+    if ($child) { [void]$expanded.Add($id) }
+  }
+  foreach ($name in $Workloads) {
+    if ($executed[$name] -ne $Coverage.Workloads[$name]) { throw 'workload' }
+  }
+  $services = @('Graph') + @($Workloads | Sort-Object -CaseSensitive)
+  $expected = $Pins[$services -join '+']
+  $records = [string[]]@($inventory.Values)
+  [Array]::Sort($records, $equals)
+  $bytesToHash = [Text.Encoding]::UTF8.GetBytes($records -join "`n")
+  if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytesToHash)) -cne $expected) { throw 'inventory' }
+}
+
 
 function Assert-Maester300OfflineReceipt {
   [CmdletBinding()]
@@ -320,24 +512,20 @@ function Assert-Maester300OfflineReceipt {
     }
     $states = @('PassedCount','FailedCount','ErrorCount','InvestigateCount','SkippedCount','NotRunCount')
     Assert-EvidenceObject $a.Counts ($states + 'TotalCount')
-    $sum = 0L
-    foreach ($name in $states) { $sum += Get-EvidenceCount $a.Counts[$name] }
-    $executed = $a.Counts.PassedCount + $a.Counts.FailedCount
-    if ($a.Counts.ErrorCount -ne 0 -or $sum -ne (Get-EvidenceCount $a.Counts.TotalCount) -or $executed -lt 2 -or
-        ($executed + $a.Counts.InvestigateCount) -lt 3) { throw 'counts' }
+    foreach ($name in $a.Counts.Keys) {
+      if ($a.Counts[$name] -isnot [long] -and $a.Counts[$name] -isnot [int]) { throw 'counts' }
+      $null = Get-EvidenceCount $a.Counts[$name]
+    }
     Assert-EvidenceObject $a.Coverage @('Core','Workloads')
     Assert-EvidenceObject $a.Coverage.Core @('MT.1068','MT.1069')
     Assert-EvidenceStrings $a.Coverage.Core @('MT.1068','MT.1069')
     foreach ($id in $a.Coverage.Core.Keys) {
       if ($a.Coverage.Core[$id] -cnotin @('Passed','Failed')) { throw 'core' }
     }
-    foreach ($state in 'Passed','Failed') {
-      if (@($a.Coverage.Core.Values | Where-Object { $_ -ceq $state }).Count -gt $a.Counts[$state + 'Count']) { throw 'coreCounts' }
-    }
     Assert-EvidenceObject $a.Coverage.Workloads $ExpectedWorkloads
     foreach ($name in $ExpectedWorkloads) {
-      $count = Get-EvidenceCount $a.Coverage.Workloads[$name]
-      if ($count -lt 1 -or $count -gt ($executed - 2)) { throw 'workloads' }
+      $count = $a.Coverage.Workloads[$name]
+      if (($count -isnot [long] -and $count -isnot [int]) -or (Get-EvidenceCount $count) -lt 1) { throw 'workloads' }
     }
 
     $blobBase = "https://$StorageAccount.blob.core.windows.net"
@@ -360,10 +548,14 @@ function Assert-Maester300OfflineReceipt {
     }
     Assert-EvidenceObject $FilesByUri $destinations
     Assert-EvidenceStrings $FilesByUri $destinations
+    $latestBytes = $null
     foreach ($uri in $destinations) {
-      $digest = Get-Maester300ReportDigest -Path $FilesByUri[$uri] -Archive:($uri -ceq $archiveUri)
+      $options = if ($uri -ceq $latestUri) { @{ Snapshot = [ref]$latestBytes } } else { @{ Archive = $uri -ceq $archiveUri } }
+      $digest = Get-Maester300ReportDigest -Path $FilesByUri[$uri] @options
       if ($digest -cne $a.ReportSha256) { throw 'report' }
     }
+    Assert-Maester300ReportSummary -Bytes $latestBytes -Assessment $a -Workloads $ExpectedWorkloads `
+      -Runtime $r.Runtime -Started $started -Completed $completed
     return $r
   } catch { throw 'validation.candidateReceiptInvalidOrMismatched' }
 }
@@ -696,18 +888,8 @@ function Get-Maester300Coverage {
   $profile = Get-Maester300Profile -EnabledWorkloads $EnabledWorkloads
   if (-not $NativePlan -or -not $equals.Equals($RunId, $NativePlan.RunId) -or
       $NativePlan.Controls.Count -ne $profile.Tests.Count) { throw 'assessment.nativePlanMismatch' }
-  # Raw NUnit already reconciled assembly, expanded name and disposition.
-  # Require the exact candidate case, including its ID and private file.
-  $pester = @($Rows | Where-Object Format -CEQ 'Pester')
   $file = Join-Path $OutputDirectory 'profile/Custom/Pilot.Tests.ps1'
-  if ($pester.Count -ne 1 -or -not $equals.Equals($pester[0].Source, 'Custom') -or
-      -not $equals.Equals($pester[0].Id, 'CAJ.3001') -or
-      -not $equals.Equals($pester[0].Name, 'CAJ.3001: Pinned catalog and report template match Maester 3.0.0') -or
-      -not $equals.Equals($pester[0].ScriptBlockFile, $file) -or $pester[0].Result -cne 'Passed' -or
-      $null -ne $pester[0].ParentId -or $null -ne $pester[0].InstanceId) {
-    throw 'assessment.pesterMembershipMismatch'
-  }
-
+  Assert-Maester300PilotRow -Rows $Rows -File $file
   Assert-Maester300PilotFile $file
 
   $pending = [Collections.Generic.Dictionary[string,object]]::new($equals)

@@ -109,6 +109,7 @@ function Invoke-RestMethod {
     $state.ReceiptJson = Get-Content -LiteralPath $InFile -Raw
     $state.Receipt = $state.ReceiptJson | ConvertFrom-Json
   } elseif ($ContentType -ceq 'application/gzip') {
+    $state.ArchiveBytes = [IO.File]::ReadAllBytes($InFile)
     $gzip = [IO.Compression.GZipStream]::new([IO.File]::OpenRead($InFile), [IO.Compression.CompressionMode]::Decompress)
     try {
       $buffer = [IO.MemoryStream]::new()
@@ -141,6 +142,10 @@ function Invoke-WebRequest {
     default { throw 'Unexpected fixture readback destination.' }
   }
   if (-not $state.Uploads.Contains($Uri.ToString())) { throw 'Readback did not use the exact written destination.' }
+  if ($destination -ceq 'Archive' -and $state.Mode -cne 'tamper-Archive') {
+    [IO.File]::WriteAllBytes($OutFile, $state.ArchiveBytes)
+    return
+  }
   $bytes = $state.PublishedReports[$destination]
   if ($state.Mode -ceq "tamper-${destination}") {
     $bytes = [byte[]]$bytes.Clone()

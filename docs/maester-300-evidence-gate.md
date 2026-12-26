@@ -127,13 +127,40 @@ SHA-256. An unreadable or changed destination prevents a success receipt.
 A failed readback can leave report writes in place. The candidate receipt
 records the coverage and exact readback destinations.
 
-The explicit `Assert-Maester300OfflineReceipt` function accepts independently
-recorded execution and run IDs, time window, source and module pins, enabled
-workloads, storage and optional Web App names, and a URI-to-file map for the
-downloaded reports. It compares the receipt and downloaded bytes against those
-inputs without Azure access or job dispatch. The operator supplies the
-acquisition provenance for the local files. Native private destination access
-and authenticated acquisition remain rollout requirements.
+## What the offline receipt establishes
+
+Run `Assert-Maester300OfflineReceipt` on PowerShell 7.6 / .NET 10 with
+independently recorded execution and run IDs, time window, source and module
+pins, enabled workloads, storage and optional Web App names, and a URI-to-file
+map. The reader verifies all destination digests, including the decoded
+archive, and parses the same latest HTML bytes it hashed. It restores the
+locked template placeholder and checks the entire template digest before
+decoding the one gzip/base64 payload. The HTML and expanded JSON each have
+a 32 MiB limit. The reader executes no HTML or scripts.
+
+The result must agree with the run, timing, reported module versions, pilot
+path and NUnit3 settings. The reader recounts all seven counters and
+reconciles the overall result, the passing CAJ.3001 row, each core result
+and every enabled workload tally. Error and Investigate rows cannot satisfy
+this profile. The total varies with family expansion.
+
+For each of the eight flag combinations the locked qualification derives a
+SHA-256 digest from the 914 catalog entries. Each entry is a compact JSON
+array of ID, source, script file, lifecycle, family flag, disposition and
+ordered service list. The entries are sorted ordinally, joined with LF and
+encoded as UTF-8 without a trailing LF. The reader reconstructs that inventory
+from the report. It retains each default or exclusion reason and represents
+executions and valid empty markers as `Run`. Siblings must agree on their
+parent's catalog entry. A family may contain children or one empty marker.
+
+The HTML omits raw error records and the transient planner and expansion
+observations. It cannot establish whether discovery returned every child,
+whether an empty family was genuinely empty, or whether the Pester file was
+executed. The reader checks the format of the JSON, JUnit and raw NUnit3
+digests. Recomputing them requires the original artifacts. The receipt and
+reports alone cannot authenticate their origin, job identity, runtime or
+publication. Independent private acquisition, execution evidence and the
+native approval gates remain required.
 
 ## Remaining qualification
 

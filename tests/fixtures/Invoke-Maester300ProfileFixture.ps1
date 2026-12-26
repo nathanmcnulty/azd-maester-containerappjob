@@ -190,28 +190,84 @@ if ($state.Uploads.Count -ne 4 -or $receipt.Kind -cne 'MaesterContainer300Assess
 if ($state.PublishedHashes.Count -ne 3 -or @($state.PublishedHashes | Where-Object { $_ -ine $receipt.Assessment.ReportSha256 }).Count) {
   throw 'Published report bytes differ from the attested HTML.'
 }
-$files = [ordered]@{}
-$downloads = [ordered]@{
-  Archive = "https://offline.blob.core.windows.net/archive/$($receipt.Assessment.ReportReadback.ArchiveBlob)"
-  Latest = 'https://offline.blob.core.windows.net/latest/latest.html'
-  WebApp = 'https://offline.scm.azurewebsites.net/api/vfs/site/wwwroot/index.html'
+# Recompute every offline inventory pin from the verified package. The offline
+# consumer needs no module installation, service connection or live discovery.
+& (Get-Module Maester.AssessmentEvidence) {
+  $pins = Get-Maester300OfflinePins
+  foreach ($flags in 0..7) {
+    $enabled = @(
+      if ($flags -band 1) { 'Azure' }
+      if ($flags -band 2) { 'ExchangeOnline'; 'SecurityCompliance' }
+      if ($flags -band 4) { 'Teams' }
+    )
+    $profile = Get-Maester300Profile -EnabledWorkloads $enabled
+    $records = [string[]]@(foreach ($test in $profile.Tests) {
+      $decision = if ($profile.Excluded.Contains($test.Id)) { 'ExcludedById' }
+        elseif ($test.Lifecycle -ceq 'Preview') { 'Preview' }
+        elseif ($test.LongRunning) { 'LongRunning' }
+        else { 'Run' }
+      ConvertTo-Json -Compress -InputObject @(
+        $test.Id,$test.Source,$test.File,$test.Lifecycle,[bool]$test.InstanceSource,$decision,$test.Service
+      )
+    })
+    [Array]::Sort($records, [StringComparer]::Ordinal)
+    $key = (@('Graph') + $enabled) -join '+'
+    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($records -join "`n")))
+    if ($records.Count -ne 914 -or $hash -cne $pins[$key]) { throw "Wrong offline pin for $key." }
+  }
 }
-foreach ($name in $downloads.Keys) {
-  $path = Join-Path $Root "offline-download-$name"
-  Invoke-WebRequest -Method Get -Uri $downloads[$name] -OutFile $path -Headers @{Authorization='Bearer offline'} -MaximumRedirection 0
-  $files[$downloads[$name]] = $path
+Write-Output 'Verified all eight offline inventory digests against the 914-entry catalog.'
+
+function Test-CapturedReceipt {
+  param([string[]]$Workloads = @())
+  $receipt = $state.Receipt
+  $files = [ordered]@{}
+  $downloads = [ordered]@{
+    Archive = "https://offline.blob.core.windows.net/archive/$($receipt.Assessment.ReportReadback.ArchiveBlob)"
+    Latest = 'https://offline.blob.core.windows.net/latest/latest.html'
+    WebApp = 'https://offline.scm.azurewebsites.net/api/vfs/site/wwwroot/index.html'
+  }
+  foreach ($name in $downloads.Keys) {
+    $path = Join-Path $Root "offline-download-$name"
+    Invoke-WebRequest -Method Get -Uri $downloads[$name] -OutFile $path -Headers @{Authorization='Bearer offline'} -MaximumRedirection 0
+    $files[$downloads[$name]] = $path
+  }
+  $expectedSource = Get-MaesterEvidenceSource -ScriptsRoot "$Root/candidate" -LockPath "$Root/candidate/runtime-packages.lock.json"
+  $expectedModules = [ordered]@{}
+  $names = @('Az.Accounts','Microsoft.Graph.Authentication','Pester','Maester','DnsClient-PS')
+  if ('ExchangeOnline' -cin $Workloads) { $names += 'ExchangeOnlineManagement' }
+  if ('Teams' -cin $Workloads) { $names += 'MicrosoftTeams' }
+  foreach ($name in $names) {
+    $expectedModules[$name] = ($lock.packages | Where-Object name -CEQ $name).version
+  }
+  $argsForReceipt = @{
+    ReceiptUri='https://offline.blob.core.windows.net/archive/validation-receipts/offline-execution.json'
+    ExecutionName='offline-execution'; RunId=$state.CandidateRun; NotBefore=$state.CandidateStartedAfter
+    ExpectedSource=$expectedSource; ExpectedModules=$expectedModules; StorageAccount='offline'
+    WebApp='offline'; FilesByUri=$files; ExpectedWorkloads=$Workloads
+  }
+  $null = Assert-Maester300OfflineReceipt @argsForReceipt -Json $state.ReceiptJson
+  Write-Output "Accepted the original $($receipt.Assessment.Counts.TotalCount)-row receipt and three exact downloaded reports."
+  $cases = if ($Workloads.Count) { 'workload tally' } else { 'three-row Investigate'; 'balanced counts'; 'swapped core' }
+  foreach ($case in $cases) {
+    $modified = $state.ReceiptJson | ConvertFrom-Json -AsHashtable -DateKind String
+    $assessment = $modified.Assessment
+    switch ($case) {
+      'three-row Investigate' {
+        $assessment.Counts = @{ TotalCount=3; PassedCount=1; FailedCount=1; InvestigateCount=1; SkippedCount=0; NotRunCount=0; ErrorCount=0 }
+      }
+      'balanced counts' { $assessment.Counts.PassedCount--; $assessment.Counts.FailedCount++ }
+      'swapped core' { $assessment.Coverage.Core = @{ 'MT.1068'='Failed'; 'MT.1069'='Passed' } }
+      'workload tally' { $assessment.Coverage.Workloads.Azure-- }
+    }
+    try {
+      $null = Assert-Maester300OfflineReceipt @argsForReceipt -Json ($modified | ConvertTo-Json -Depth 12 -Compress)
+      throw "Unexpected acceptance of $case."
+    } catch { if ($_.Exception.Message -cne 'validation.candidateReceiptInvalidOrMismatched') { throw } }
+    Write-Output "Rejected $case with unchanged downloaded reports."
+  }
 }
-$expectedSource = Get-MaesterEvidenceSource -ScriptsRoot "$Root/candidate" -LockPath "$Root/candidate/runtime-packages.lock.json"
-$expectedModules = [ordered]@{}
-foreach ($name in 'Az.Accounts','Microsoft.Graph.Authentication','Pester','Maester','DnsClient-PS') {
-  $expectedModules[$name] = ($lock.packages | Where-Object name -CEQ $name).version
-}
-$expectedRun = $state.CandidateRun
-$null = Assert-Maester300OfflineReceipt -Json $state.ReceiptJson `
-  -ReceiptUri 'https://offline.blob.core.windows.net/archive/validation-receipts/offline-execution.json' `
-  -ExecutionName 'offline-execution' -RunId $expectedRun -NotBefore $state.CandidateStartedAfter `
-  -ExpectedSource $expectedSource -ExpectedModules $expectedModules -StorageAccount 'offline' -WebApp 'offline' -FilesByUri $files
-Write-Output 'Independent offline consumer accepted the actual candidate receipt and three exact downloaded files.'
+Test-CapturedReceipt
 Write-Output 'Accepted mixed Native/Pester results with a policy finding.'
 
 $env:INCLUDE_TEAMS = 'true'
@@ -219,6 +275,7 @@ try {
   $env:INCLUDE_AZURE = 'true'
   $env:INCLUDE_EXCHANGE = 'true'
   $state.Mode = 'coverage-workload-valid'
+  $state.CandidateStartedAfter = [datetimeoffset]::UtcNow
   $state.Uploads.Clear()
   $state.Receipt = $null
   $null = & $runner -EnableMaester300Evidence
@@ -229,6 +286,7 @@ try {
   if ($state.Receipt.Assessment.Coverage.Core.'MT.1068' -cne 'Passed' -or
       $state.Receipt.Assessment.Coverage.Core.'MT.1069' -cne 'Failed' -or
       $state.Receipt.Assessment.ReportReadback.WebApp -cne 'offline') { throw 'Expected coverage and readback receipt.' }
+  Test-CapturedReceipt -Workloads Azure,ExchangeOnline,SecurityCompliance,Teams
   Write-Output "Qualified core, enabled workload coverage and readback $($coverage | ConvertTo-Json -Compress)"
 } finally {
   $env:INCLUDE_AZURE = $null
