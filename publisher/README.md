@@ -10,7 +10,7 @@ The six executable source files under `vendor/` are byte-identical to the [revie
 
 The bundle contains fixed sanitized HTML, configuration, and a fixed callback mapping the exact tenant's `Report.Reader` claim to `report_reader`. It denies missing, invalid, duplicate, cross-tenant and overage claims without calling Graph. The managed SWA platform must isolate the callback. Before any live adoption, approve a publisher identity/access model that can read only the intended projection input. Keep the deployment credential in the separate trusted publisher. [SWA custom authentication](https://learn.microsoft.com/en-us/azure/static-web-apps/authentication-custom)
 
-Use the local host entry point with an explicitly selected azd environment, tenant, subscription and resource group. The environment must store `INCLUDE_STATIC_WEB_APP=true`. An existing `WEB_APP_ENABLED=true` blocks SWA selection even when a proposed flag says otherwise. The entry point passes only the viewer flags and host binding to the local publisher and checks the approval file's separately supplied SHA-256 before writing. Supply a fresh output directory and run with PowerShell 7.6+ and Node 22.
+Use the local host entry point with an explicitly selected azd environment, tenant, subscription and resource group. The environment must store `INCLUDE_STATIC_WEB_APP=true`. An existing `WEB_APP_ENABLED=true` blocks SWA selection even when a proposed flag says otherwise. The entry point passes only the viewer flags and host binding to the local publisher and checks the approval file's separately supplied SHA-256 before writing. Supply a fresh output directory and run with PowerShell 7.6+ and Node.js 26 LTS.
 
 ```powershell
 ./publisher/Prepare-MaesterSwaArtifact.ps1 -EnvironmentName $environment -TenantId $tenantId `
@@ -36,8 +36,19 @@ The cleanup regression terminates the publisher process after the fake provider 
 
 [Reference #128](https://github.com/nathanmcnulty/azd-reference/issues/128) completed the prototype source review. The [native acceptance checklist](https://github.com/nathanmcnulty/azd-reference/blob/d64d4d66143e1b71866fd312bdd916f6786e4958/docs/swa-viewer-native-acceptance.md) still requires preview-role-source acceptance, real audience and route proof, exact Standard/Node/FIC readback, publisher admission, live token rotation and recovery, and approved cleanup. The real Maester report adapter and actual HTML compatibility are separate. This source integration leaves those gates pending.
 
-Run the offline host fixtures with Node 22:
+## Local validation
+
+Use the latest Node.js 26 LTS patch (`26.x`) for the local publisher and CI.
+The fixtures use Node built-ins and PowerShell 7.6+ with a synthetic `azd`.
+Run both suites from the repository root without installing npm packages.
 
 ```sh
 node --test tests/SwaPublisher.test.cjs tests/SwaPublisherLifecycle.test.cjs
 ```
+
+The assessment container continues to run PowerShell. The publisher's Node
+version does not select the runtime of the packaged callback. The
+[managed Static Web Apps API runtime list](https://learn.microsoft.com/en-us/azure/static-web-apps/languages-runtimes#api)
+does not currently include Node.js 26. The vendored callback and the separate
+App Service report viewer retain their pinned runtimes. Changing those pins
+requires separate component review and native validation.
