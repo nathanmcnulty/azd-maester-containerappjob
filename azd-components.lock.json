@@ -106,7 +106,7 @@
         {
           "source": "components/viewer/maester-caddy-viewer/content-policy-sources.json",
           "target": "viewer/vendor/Azd.MaesterCaddyViewer/content-policy-sources.json",
-          "sha256": "ff654e9e48125c90a5b6874f14ddb93152f05f7a4de53de3eead272a02e2af67"
+          "sha256": "da9160837151aea26d28532ab126a10d1bd95d447dd37735fb558b53450363e8"
         },
         {
           "source": "components/viewer/maester-caddy-viewer/infra/modules/maester-viewer-auth.bicep",
@@ -121,7 +121,7 @@
         {
           "source": "components/viewer/maester-caddy-viewer/scripts/Maester.ViewerContent.psm1",
           "target": "viewer/vendor/Azd.MaesterCaddyViewer/scripts/Maester.ViewerContent.psm1",
-          "sha256": "ce4eb9c5d95b190b03e6912beb50fffe1da7e20cbace8b535151dd15592a3713"
+          "sha256": "282a87ff709a0e4897498064434c2277700d7ec065ef3cc74a5c7d795b715b06"
         },
         {
           "source": "components/viewer/maester-caddy-viewer/scripts/Maester.ViewerIdentity.psm1",
@@ -131,7 +131,7 @@
         {
           "source": "components/viewer/maester-caddy-viewer/scripts/Maester.ViewerProjection.psm1",
           "target": "viewer/vendor/Azd.MaesterCaddyViewer/scripts/Maester.ViewerProjection.psm1",
-          "sha256": "3a3bb89699a378cdc6061062ae36b2f5fff89a58553bb94f4d58d533fa244011"
+          "sha256": "9ec2be259c578aeb27fe8f65d4460850a2fa6c46aa907b15df749ad073dfc418"
         },
         {
           "source": "components/viewer/maester-caddy-viewer/scripts/Maester.ViewerWorker.psm1",
@@ -151,7 +151,7 @@
         {
           "source": "components/viewer/maester-caddy-viewer/viewer/Dockerfile",
           "target": "viewer/vendor/Azd.MaesterCaddyViewer/viewer/Dockerfile",
-          "sha256": "3f6fd228eb5fce9eb6758204597520a4d421053dbe5b50ab71fdb817b836d1a2"
+          "sha256": "b386f91db1352b5d991af6f871d9c6729d6a3bee4e12e76ba23b460609cbbfd9"
         },
         {
           "source": "components/viewer/maester-caddy-viewer/viewer/debian-inrelease.sha256",

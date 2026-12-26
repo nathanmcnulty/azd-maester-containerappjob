@@ -206,16 +206,8 @@ Describe 'Offline custom compatibility' {
     }
   }
 
-  Import-Module "$PSScriptRoot/../../scripts/Maester.AssessmentEvidence.psm1"
-  try {
-    $null = Get-MaesterAssessmentEvidence -Output $result -JunitPath "$Workspace/junit.xml" -TestsPath $custom -ReportPath "$Workspace/results/assessment.html"
-    throw 'The 2.x evidence gate accepted a 3.x result.'
-  }
-  catch {
-    if ($_.Exception.Message -cne 'assessment.resultInvalid') { throw }
-  }
   if ($transportAttempts.Count) { throw "Transport invoked: $($transportAttempts -join ', ')" }
-  Write-Output "$Scenario result and reports verified ($errorCount typed errors, $failureCount JUnit failures, $skippedCount JUnit skips). The existing evidence gate rejected 3.0.0 as expected."
+  Write-Output "$Scenario result and reports verified ($errorCount typed errors, $failureCount JUnit failures, $skippedCount JUnit skips)."
 }
 finally {
   Pop-Location

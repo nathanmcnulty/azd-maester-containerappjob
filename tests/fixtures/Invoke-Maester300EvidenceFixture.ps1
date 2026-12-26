@@ -176,7 +176,7 @@ function Invoke-Maester {
   param($Path,$OutputFolder,$OutputFolderFileName,$PesterConfiguration,$Config,$ExcludeTestId,
     [switch]$NonInteractive,[switch]$PassThru,[switch]$DisableTelemetry,[switch]$SkipVersionCheck,
     [switch]$SkipPack,[switch]$SkipGraphConnect)
-  if (-not $SkipPack -or -not $SkipGraphConnect -or $ExcludeTestId.Count -ne 1 -or $ExcludeTestId[0] -cne 'MT.1060' -or
+  if (-not $SkipPack -or -not $SkipGraphConnect -or $ExcludeTestId.Count -ne 2 -or 'MT.1060' -cnotin $ExcludeTestId -or 'MT.1060.*' -cnotin $ExcludeTestId -or $env:MAESTER_FOLDER_DRIFT -or
       @(Get-ChildItem -LiteralPath $Path -Force).Count) { throw 'Unexpected candidate invocation.' }
   if ((Get-Module Maester).Path -cne "$Root/modules/Maester/3.0.0/Maester.psm1") { throw 'Wrong Maester module.' }
   if (Microsoft.Graph.Authentication\Get-MgContext) { throw 'Offline qualification requires an empty Graph context.' }

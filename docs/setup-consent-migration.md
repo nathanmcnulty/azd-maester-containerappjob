@@ -1,6 +1,6 @@
 # Setup identity and reviewed consent migration
 
-This deployment uses Maester 2.3.0. See [the release upgrade notes](maester-230-upgrade.md) for the assessment permission manifest and runtime package changes.
+This deployment uses Maester 3.0.0 with the existing reviewed permission baseline. See the [runtime, coverage and approval contract](maester-300-pilot.md).
 
 ## Bootstrap the operator client separately
 

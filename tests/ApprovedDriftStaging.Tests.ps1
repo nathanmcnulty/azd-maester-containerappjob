@@ -34,7 +34,7 @@ Describe 'Offline approved drift staging command' {
             required=@('enabled'); additionalProperties=$false
         }
         $b = @{
-            schemaVersion='1.0'; host='containerappjob'; tenantId=$binding.TenantId
+            schemaVersion='2.0';maesterVersion='3.0.0'; host='containerappjob'; tenantId=$binding.TenantId
             environment=$binding.Environment; revision=$binding.ProducerRevision
             approvalReference='test-only'; normalizationRevision='fixture.v1'
             cases=@(@{
@@ -46,7 +46,7 @@ Describe 'Offline approved drift staging command' {
         $baselineManifest = Join-Path $inputPath 'baseline-manifest.json'
         $binding.ExpectedBaselineManifestSha256 = Write-FixtureManifest $baselineManifest $b
         $c = @{
-            schemaVersion='1.0'; host='containerappjob'; tenantId=$binding.TenantId
+            schemaVersion='2.0';maesterVersion='3.0.0'; host='containerappjob'; tenantId=$binding.TenantId
             environment=$binding.Environment; runId=$binding.RunId
             baselineManifestSha256=$binding.ExpectedBaselineManifestSha256
             producerId=$binding.ProducerId; producerRevision=$binding.ProducerRevision
@@ -95,6 +95,13 @@ Describe 'Offline approved drift staging command' {
         $c.cases[0].length = (Get-Item -LiteralPath $currentData).Length
         $null = Write-FixtureManifest $currentManifest $c
         { & $entry @binding -EnableApprovedDriftStaging } | Should -Throw '*drift.currentApprovalMismatch*'
+    }
+
+    It 'refuses a legacy manifest even when its old bytes are approved' {
+        $c.schemaVersion = '1.0'
+        $c.Remove('maesterVersion')
+        $binding.ExpectedCurrentManifestSha256 = Write-FixtureManifest $currentManifest $c
+        { & $entry @binding -EnableApprovedDriftStaging } | Should -Throw '*drift.manifestShape*'
     }
 
     It 'still requires the manifest target to match even when both digests match' {

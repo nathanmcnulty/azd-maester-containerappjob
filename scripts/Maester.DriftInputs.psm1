@@ -147,7 +147,7 @@ function Initialize-MaesterDriftInput {
         [Parameter(Mandatory)][string]$ProducerRevision,
         [ValidateRange(1,60)][int]$MaxAgeMinutes = 30,
         [datetimeoffset]$Now = [datetimeoffset]::UtcNow,
-        [string]$ExpectedCurrentManifestSha256
+        [Parameter(Mandatory)][string]$ExpectedCurrentManifestSha256
     )
     $ErrorActionPreference = 'Stop'
     $stage = $null
@@ -171,17 +171,15 @@ function Initialize-MaesterDriftInput {
         $baseline = Read-DriftJson (Join-Path $root 'baseline-manifest.json') ([ref]$total)
         if ($baseline.Hash -cne $ExpectedBaselineManifestSha256) { throw 'drift.baselineApprovalMismatch' }
         $current = Read-DriftJson (Join-Path $root 'current-manifest.json') ([ref]$total)
-        if ($PSBoundParameters.ContainsKey('ExpectedCurrentManifestSha256')) {
-            Assert-DriftDigest $ExpectedCurrentManifestSha256
-            if ($current.Hash -cne $ExpectedCurrentManifestSha256) { throw 'drift.currentApprovalMismatch' }
-        }
+        Assert-DriftDigest $ExpectedCurrentManifestSha256
+        if ($current.Hash -cne $ExpectedCurrentManifestSha256) { throw 'drift.currentApprovalMismatch' }
         $b = $baseline.Value; $c = $current.Value
-        Assert-DriftShape $b @('schemaVersion','tenantId','environment','host','revision','approvalReference','normalizationRevision','cases')
-        Assert-DriftShape $c @('schemaVersion','tenantId','environment','host','runId','baselineManifestSha256','producerId','producerRevision','normalizationRevision','capturedAt','cases')
-        Assert-DriftTextFields $b @('schemaVersion','tenantId','environment','host','revision','approvalReference','normalizationRevision')
-        Assert-DriftTextFields $c @('schemaVersion','tenantId','environment','host','runId','baselineManifestSha256','producerId','producerRevision','normalizationRevision','capturedAt')
-        Assert-DriftBinding $b @{schemaVersion='1.0';host='containerappjob';tenantId=$TenantId;environment=$Environment}
-        Assert-DriftBinding $c @{schemaVersion='1.0';host='containerappjob';tenantId=$TenantId;environment=$Environment;runId=$RunId;producerId=$ProducerId;producerRevision=$ProducerRevision;baselineManifestSha256=$baseline.Hash;normalizationRevision=$b.normalizationRevision}
+        Assert-DriftShape $b @('schemaVersion','maesterVersion','tenantId','environment','host','revision','approvalReference','normalizationRevision','cases')
+        Assert-DriftShape $c @('schemaVersion','maesterVersion','tenantId','environment','host','runId','baselineManifestSha256','producerId','producerRevision','normalizationRevision','capturedAt','cases')
+        Assert-DriftTextFields $b @('schemaVersion','maesterVersion','tenantId','environment','host','revision','approvalReference','normalizationRevision')
+        Assert-DriftTextFields $c @('schemaVersion','maesterVersion','tenantId','environment','host','runId','baselineManifestSha256','producerId','producerRevision','normalizationRevision','capturedAt')
+        Assert-DriftBinding $b @{schemaVersion='2.0';maesterVersion='3.0.0';host='containerappjob';tenantId=$TenantId;environment=$Environment}
+        Assert-DriftBinding $c @{schemaVersion='2.0';maesterVersion='3.0.0';host='containerappjob';tenantId=$TenantId;environment=$Environment;runId=$RunId;producerId=$ProducerId;producerRevision=$ProducerRevision;baselineManifestSha256=$baseline.Hash;normalizationRevision=$b.normalizationRevision}
         if ($b.revision -cnotmatch '^[0-9a-f]{40}\z') { throw 'drift.baselineRevision' }
         Assert-DriftLabel $b.approvalReference; Assert-DriftLabel $b.normalizationRevision
         $captured = [datetimeoffset]::MinValue
@@ -245,7 +243,7 @@ function Initialize-MaesterDriftInput {
             [IO.File]::WriteAllBytes((Join-Path $folder 'current.json'), $case.Current)
             [IO.File]::WriteAllText((Join-Path $folder 'settings.json'), (@{ ExcludeProperties=$case.Exclusions } | ConvertTo-Json -Compress), [Text.UTF8Encoding]::new($false))
         }
-        [pscustomobject]@{ StageRoot=$stage; CaseCount=$prepared.Count; CaseIds=@($prepared.Id); BaselineManifestSha256=$baseline.Hash; CurrentManifestSha256=$current.Hash; RunId=$RunId }
+        [pscustomobject]@{ StageRoot=$stage; CaseCount=$prepared.Count; CaseIds=@($prepared.Id); BaselineManifestSha256=$baseline.Hash; CurrentManifestSha256=$current.Hash; RunId=$RunId; ExpiresAt=$captured.AddMinutes($MaxAgeMinutes) }
     }
     catch {
         $code = if ($_.Exception.Message -cmatch '^drift\.[A-Za-z]+\z') { $_.Exception.Message } else { 'drift.inputsInvalid' }

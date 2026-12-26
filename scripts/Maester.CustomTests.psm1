@@ -58,6 +58,7 @@ function Assert-CustomPath {
     throw 'custom.invalidPath'
   }
   $parts = $Path.Split('/')
+  if ($parts[-1] -like 'Test.*.ps1') { throw 'custom.nativeTestUnsupported' }
   $prefix = ''
   foreach ($part in $parts) {
     if ($part -match '^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\.|$)') { throw 'custom.invalidPath' }
@@ -104,12 +105,12 @@ function Read-CustomManifest {
   foreach ($key in 'PackageId','SourceRepository','SourceRevision','Host','TenantId','SubscriptionId','Maester','Pester','PowerShellMinimum','ArchiveSha256') {
     if ($manifest[$key] -isnot [string]) { throw 'custom.manifestShape' }
   }
-  if ($manifest.SchemaVersion -isnot [long] -or $manifest.SchemaVersion -ne 1 -or
+  if ($manifest.SchemaVersion -isnot [long] -or $manifest.SchemaVersion -ne 2 -or
       $manifest.PackageId -cnotmatch '^[A-Z][A-Z0-9-]{0,31}\z' -or
       $manifest.SourceRepository -cnotmatch '^https://[a-z0-9][a-z0-9.-]+/[A-Za-z0-9_-][A-Za-z0-9_./-]{0,190}\z' -or
       $manifest.SourceRepository.Substring(8) -match '/\.{1,2}(?:/|$)|//' -or
       $manifest.SourceRevision -cnotmatch '^(?:[0-9a-f]{40}|[0-9a-f]{64})\z' -or $manifest.SourceRevision -match '^0+$' -or
-      $manifest.Host -cne 'container-app-job' -or $manifest.Maester -cne '2.3.0' -or $manifest.Pester -cne '6.3.0' -or $manifest.PowerShellMinimum -cne '7.6' -or
+      $manifest.Host -cne 'container-app-job' -or $manifest.Maester -cne '3.0.0' -or $manifest.Pester -cne '6.3.0' -or $manifest.PowerShellMinimum -cne '7.6' -or
       $manifest.ArchiveSha256 -cnotmatch '^[0-9a-f]{64}\z' -or $manifest.ArchiveLength -isnot [long] -or
       $manifest.ArchiveLength -lt 1 -or $manifest.ArchiveLength -gt $script:MaxArchive) { throw 'custom.invalidManifest' }
   foreach ($key in 'TenantId','SubscriptionId') {
@@ -243,9 +244,9 @@ function New-MaesterCustomPackage {
     } finally { $zip.Dispose() }
     $archive = Read-CustomLocalFile $archivePath $script:MaxArchive
     $manifest = [ordered]@{
-      SchemaVersion = 1; PackageId = $PackageId; SourceRepository = $SourceRepository; SourceRevision = $SourceRevision
+      SchemaVersion = 2; PackageId = $PackageId; SourceRepository = $SourceRepository; SourceRevision = $SourceRevision
       Host = 'container-app-job'; TenantId = $TenantId.ToString(); SubscriptionId = $SubscriptionId.ToString()
-      Maester = '2.3.0'; Pester = '6.3.0'; PowerShellMinimum = '7.6'
+      Maester = '3.0.0'; Pester = '6.3.0'; PowerShellMinimum = '7.6'
       ArchiveSha256 = Get-CustomHash $archive; ArchiveLength = $archive.Length; Files = $files.ToArray()
       PermissionRequirements = $PermissionRequirements; PermissionGaps = $PermissionGaps
     }
@@ -355,6 +356,9 @@ function Get-MaesterCustomEvidence {
   param($Package, [object[]]$Output, [string]$TestsPath)
   # The ordinary assessment gate has already verified the result and JUnit totals.
   $result = $Output | Where-Object { $null -ne $_ -and $_.PSObject.Properties['Tests'] }
+  if ([string]$result.CurrentVersion -cne '3.0.0' -or $result.CatalogVersion -cne '3.0.0' -or $result.SchemaVersion -cne '2.1') {
+    throw 'custom.resultVersionMismatch'
+  }
   $expected = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
   $packagePaths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
   foreach ($file in $Package.Manifest.Files) {
@@ -367,16 +371,20 @@ function Get-MaesterCustomEvidence {
     $id = [string]$test.Id
     $path = if ($test.ScriptBlockFile) { [IO.Path]::GetFullPath($test.ScriptBlockFile) } else { '' }
     $fromPackage = $packagePaths.Contains($path)
-    if (-not $fromPackage -and -not $expected.ContainsKey($id)) { continue }
-    if (-not $expected.ContainsKey($id) -or $expected[$id] -cne $path -or $cases.Contains($id)) {
+    if ($test -is [Collections.IDictionary]) { $source = $test['Source']; $format = $test['Format'] }
+    else { $source = $test.PSObject.Properties['Source']?.Value; $format = $test.PSObject.Properties['Format']?.Value }
+    if (-not $fromPackage -and -not $expected.ContainsKey($id) -and $source -cne 'Custom') { continue }
+    if ($format -cne 'Pester' -or $source -cne 'Custom' -or
+        -not $expected.ContainsKey($id) -or $expected[$id] -cne $path -or $cases.Contains($id)) {
       throw 'custom.resultInventoryMismatch'
     }
-    $cases.Add($test.Id, $test.Result)
+    $cases.Add($id, $test.Result)
   }
   if ($cases.Count -ne $expected.Count -or @($cases.Keys | Where-Object { $_ -cnotin $expected.Keys }).Count) {
     throw 'custom.resultInventoryMismatch'
   }
   $executed = @($cases.Keys | Where-Object { $cases[$_] -cnotin @('Skipped','NotRun') } | Sort-Object -CaseSensitive)
+  if (-not $executed.Count) { throw 'custom.noTestsExecuted' }
   $manifest = $Package.Manifest
   [ordered]@{
     PackageId = $manifest.PackageId; SourceRepository = $manifest.SourceRepository; SourceRevision = $manifest.SourceRevision

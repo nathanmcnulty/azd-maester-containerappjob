@@ -49,7 +49,7 @@ jobs:
         run: |
           Import-Module Pester -RequiredVersion 6.3.0 -Force
           Write-Host "Validation Pester: $((Get-Module Pester).Version)"
-          $result = Invoke-Pester -Path ./tests, ./viewer/tests/ViewerStageReceipt.Tests.ps1 -CI -PassThru
+          $result = Invoke-Pester -Path ./tests, ./viewer/tests -CI -PassThru
           if ($null -eq $result -or $result.Result -ne 'Passed' -or $result.PassedCount -eq 0 -or
               $result.FailedCount -gt 0 -or $result.FailedBlocksCount -gt 0 -or $result.FailedContainersCount -gt 0 -or
               $result.InconclusiveCount -gt 0 -or $result.SkippedCount -gt 0 -or $result.NotRunCount -gt 0) {
@@ -112,68 +112,38 @@ jobs:
           --mount type=bind,source="${{ github.workspace }}/scripts/Test-ContainerRuntime.ps1",target=/tmp/Test-ContainerRuntime.ps1,readonly
           maester-runtime:validation pwsh -NoLogo -NoProfile -File /tmp/Test-ContainerRuntime.ps1
 
-      - name: Build the retained Maester 2.3.0 image for legacy compatibility tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          legacy_context="$(mktemp -d)"
-          trap 'rm -rf "$legacy_context"' EXIT
-          git archive HEAD | tar -x -C "$legacy_context"
-          python3 - "$legacy_context/runtime-packages.lock.json" <<'PYTHON'
-          import json
-          import pathlib
-          import sys
-
-          path = pathlib.Path(sys.argv[1])
-          lock = json.loads(path.read_text())
-          maester = next(item for item in lock["packages"] if item["name"] == "Maester")
-          maester["version"] = "2.3.0"
-          maester["sha256"] = "95F720822D04271F5E15F4665BC017111DC72E17B97E5D0525CB4EC2FF5BD0B0"
-          path.write_text(json.dumps(lock, indent=2) + "\n")
-          PYTHON
-          docker build --platform linux/amd64 --tag maester-runtime:legacy "$legacy_context"
-
-      - name: Qualify actual Maester 2.3.0 results and strict gates offline
+      - name: Verify the Maester 3 custom and drift paths offline
         run: >-
           docker run --rm --network none --env POWERSHELL_TELEMETRY_OPTOUT=1 --env DOTNET_CLI_TELEMETRY_OPTOUT=1
           --mount type=bind,source="${{ github.workspace }}",target=/repo,readonly
-          maester-runtime:legacy pwsh -NoLogo -NoProfile -File /repo/tests/Invoke-Maester230Compatibility.ps1
-
-      - name: Qualify locked assessment reads and mail timing offline
-        run: >-
-          docker run --rm --network none --env POWERSHELL_TELEMETRY_OPTOUT=1 --env DOTNET_CLI_TELEMETRY_OPTOUT=1
-          --mount type=bind,source="${{ github.workspace }}",target=/repo,readonly
-          maester-runtime:legacy pwsh -NoLogo -NoProfile -File /repo/tests/Invoke-Maester230LockedReadCompatibility.ps1 -UseInstalledModules
-
-      - name: Qualify the unchanged approved drift suite against Maester 2.3.0
-        run: >-
-          docker run --rm --network none --env POWERSHELL_TELEMETRY_OPTOUT=1 --env DOTNET_CLI_TELEMETRY_OPTOUT=1
-          --mount type=bind,source="${{ github.workspace }}",target=/repo,readonly
-          maester-runtime:legacy pwsh -NoLogo -NoProfile -File /repo/tests/Invoke-Maester230DriftCompatibility.ps1
+          maester-runtime:validation pwsh -NoLogo -NoProfile -File /repo/tests/Invoke-Maester300ApprovedPaths.ps1 -UseInstalledModules
 
       - name: Verify the packaged ACR production invocation offline
         run: >-
           docker run --rm --network none --env POWERSHELL_TELEMETRY_OPTOUT=1 --env DOTNET_CLI_TELEMETRY_OPTOUT=1
           maester-runtime:validation /bin/sh /opt/maester/Start-MaesterContainerJob.sh acr -ValidateRuntimeOnly
 
+
+      - name: Verify the Maester 3 private Caddy report projection
+        run: >-
+          docker run --rm --network none --env POWERSHELL_TELEMETRY_OPTOUT=1 --env DOTNET_CLI_TELEMETRY_OPTOUT=1
+          --mount type=bind,source="${{ github.workspace }}",target=/repo,readonly
+          maester-runtime:validation pwsh -NoLogo -NoProfile -File /repo/tests/Invoke-Maester300ViewerCompatibility.ps1
+
       - name: Exercise Caddy opt-in through the packaged launcher
         shell: bash
-        run: sh ./viewer/tests/Test-ViewerImageLauncher.sh maester-runtime:legacy
+        run: sh ./viewer/tests/Test-ViewerImageLauncher.sh maester-runtime:validation
 
-      - name: Build and inspect the paired Caddy workers
+      - name: Build and inspect the paired Maester 3 Caddy worker
         shell: bash
         run: |
           set -euo pipefail
           context=viewer/vendor/Azd.MaesterCaddyViewer
           template=/opt/maester-viewer/assets/ReportTemplate.html
           docker build --platform linux/amd64 --file "$context/viewer/Dockerfile" --target worker \
-            --tag maester-viewer-worker:default "$context"
-          docker run --rm --network none --entrypoint /usr/bin/sha256sum maester-viewer-worker:default "$template" \
-            | grep -Fx "a7b8dae3d5932c3096fa98709aaab9e9c1ebbfb83b5519e524b734ec751e3416  $template"
-          docker build --platform linux/amd64 --file "$context/viewer/Dockerfile" --target worker \
-            --build-arg MAESTER_VERSION=2.3.0 --tag maester-viewer-worker:paired "$context"
-          docker run --rm --network none --entrypoint /usr/bin/sha256sum maester-viewer-worker:paired "$template" \
-            | grep -Fx "274843aa18e7e3a0637622820eb6c1109b7fa4ad89919abe76816325065eaf4f  $template"
+            --tag maester-viewer-worker:validation "$context"
+          docker run --rm --network none --entrypoint /usr/bin/sha256sum maester-viewer-worker:validation "$template" \
+            | grep -Fx "7adac152b617dede727dd268d45a887f13aaa21e410911febe2f09c109b05f22  $template"
 
   nonacr-runtime:
     runs-on: ubuntu-latest

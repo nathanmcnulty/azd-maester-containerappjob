@@ -1,49 +1,14 @@
 # Assessment integrity and execution receipts
 
-Azure `Succeeded` describes the container process. It is not by itself evidence
-that Maester discovered and executed a healthy assessment. A nonempty HTML report
-can also contain framework or service errors. The ordinary runner now validates
-structured evidence before publishing the HTML to Blob or the optional Web App.
+The ordinary runner verifies structured Maester 3.0.0 evidence before publishing the report to private Blob storage or the optional authenticated Web App.
 
-## Bounded qualification contract
+## Assessment evidence
 
-The locked Maester 2.3.0 `Invoke-Maester -PassThru` result is captured without
-printing its tenant data or test details. The ordinary runner rejects an
-`ErrorRecord` emitted by `Invoke-Maester`, including a nonterminating error
-accompanied by otherwise valid results. It emits the fixed
-`assessment.errorStream` reason before report publication or receipt creation.
-Pester 6.2.0 separately writes JUnit XML
-under the fresh, runner-owned temporary output directory. Exactly one converted
-Maester result is required. Its six outcome counts must reconcile with its test
-rows and total, and `ErrorCount` must be zero. The JUnit root `testsuites.errors`
-must be zero; Pester defines it as `FailedContainersCount + FailedBlocksCount`,
-including discovery and setup/teardown failures. Bounded XML parsing prohibits
-DTDs and external resolution. JUnit totals and the range of possible
-reclassified failure/disabled counts must reconcile with Maester counts.
+The runner requires exactly one result from `Invoke-Maester -PassThru`. An emitted PowerShell error stops publication with `assessment.invocationErrors`. The version, catalog and result schema must match the locked runtime. All six outcome counts must reconcile with the test rows and total, and the error count must be zero.
 
-Maester does not map every runtime exception to `Error`. The gate therefore also
-checks each row's entire `ErrorRecord` set. `Failed` requires nonempty records
-whose IDs are all exactly `PesterAssertionFailed`; `Skipped` permits only the
-intentional `PesterTestSkipped` marker; `Investigate` permits only explicit
-assertion/skip/inconclusive markers. Passed and NotRun rows may carry no errors.
-Mixed assertion/runtime records and unclassified errors fail closed. This is
-classification by Pester's contract, not by exception message or a growing
-allowlist of runtime exception types.
+When Pester-format tests run, Pester 6.3.0 writes a separate NUnit3 document. The gate rejects discovery, setup and other engine errors. The XML reader prohibits DTDs and external resolution and bounds the document size. Maester independently generates the JUnit report retained in the execution receipt by digest.
 
-Two unconditional core cases from the pinned suite must each occur exactly once
-at their authored path, with `Passed` or `Failed`:
-
-- MT.1068: restrict non-admin tenant creation
-- MT.1069: restrict non-admin security-group creation
-
-These sentinels exercise the Entra authorization-policy path. They establish a
-minimum executed core assessment, not exhaustive coverage of all Graph roles,
-services or tests. Ordinary policy `Failed` findings are valid completed
-assessments. `Investigate`, expected `Skipped`, and `NotRun` outcomes are retained
-and counted; no arbitrary total or all-tests-passed threshold is imposed.
-Maester's default LongRunning, Preview and disconnected Active Directory
-exclusions remain intact. Zero discovery, no core execution, unknown labels,
-Maester errors and Pester engine errors fail closed.
+The gate checks native execution diagnostics and every Pester error record. Assertion findings remain valid report results. The report must contain exactly one executed `MT.1068` tenant-creation case and one executed `MT.1069` security-group creation case, plus broader completed coverage. The raw Graph guard validates the Entra recommendation, Defender for Identity health, and Conditional Access discovery inputs. The recommendation and health report rows must cover the instances witnessed in Graph.
 
 The runner requests the fixed `assessment.html` filename inside its owned output
 directory and matches it to the result's `OutputFiles.OutputHtmlFile`. It never
@@ -54,7 +19,7 @@ validator; normal report destinations remain unchanged.
 ## Receipt transport and caller requirements
 
 After the ordinary assessment and publication attempts, the runner uploads a
-version-1 JSON receipt to the existing private Blob container:
+schema 2 JSON receipt to the existing private Blob container:
 
 `archive/validation-receipts/<CONTAINER_APP_JOB_EXECUTION_NAME>.json`
 
@@ -114,41 +79,10 @@ publication and expects `UpstreamUnverified` for configured mail. Its
 `ValidationScope` is `AssessmentAndBlobWebAppPublication`, and
 `MailDeliveryVerified` is always false.
 
-The existing explicitly enabled approved-drift adapter is unchanged and retains
-its own input/case/JUnit checks. It does not issue this default-core receipt and
-is not qualified by it. Neither this receipt nor unit tests attest to Azure
-resource/grant cleanup, report audience/retention, scheduled firing, ACR native
-hosting, Exchange/Teams coverage or enabled-drift transport. The operator must
-retain the exact new head/tree and receipt and separately verify private report
-access, report hash (decompress the archive first), approved cleanup and absence.
-Do not reuse earlier successful executions to qualify changed source bytes.
-
-This change does not expand the Minimal permission profile, alter test selection,
-or repair missing service coverage. A default suite with unsupported-permission
-errors will correctly fail the integrity gate. Any future profile-specific test
-selection must be a separately explicit, reviewed coverage contract; errors must
-not silently become exclusions merely to make qualification green.
+The [approved drift mode](drift-input-contract.md) uses separate input and result evidence and publishes a create-only archive. It has no default assessment receipt. Native qualification still covers provider entitlement, scheduling, enabled connectors, private report access, retention and owned cleanup.
 
 ## Sources
 
-- [Maester 2.3.0 invocation](https://github.com/maester365/maester/blob/7413c42d3fcc724dfea94d2726e690ddd364d914/powershell/public/Invoke-Maester.ps1)
-- [Maester result conversion and reclassification](https://github.com/maester365/maester/blob/7413c42d3fcc724dfea94d2726e690ddd364d914/powershell/internal/ConvertTo-MtMaesterResult.ps1)
-- [Pester 6.2.0 JUnit root counters](https://github.com/pester/Pester/blob/6.2.0/src/functions/TestResults.JUnit4.ps1)
+- [Maester invocation](https://maester.dev/docs/configuration/invoke-maester)
 - [Azure built-in execution environment variables](https://learn.microsoft.com/azure/container-apps/environment-variables#built-in-environment-variables)
 - [Blob List operation](https://learn.microsoft.com/rest/api/storageservices/list-blobs)
-
-## Related Automation and shared-component follow-up
-
-The Automation runbook/helper has the same status-versus-assessment distinction.
-Keep its separate runtime-host patch independent. A focused dependent follow-up
-should apply the structured Maester/JUnit health contract to its normal run and
-validate a job-ID/source-bound sanitized receipt from Automation's existing job
-output API. Preserve its separate import-only diagnostic receipt, no new grants,
-policy findings, default-off drift and explicit no-mail qualification boundary. Do not edit
-the active host-fix branch to combine these concerns.
-
-If both adapters settle on the same small pure evidence validator, propose that
-validator and its fixtures as a versioned Reference component, then adopt exact
-hashes through the established component process. Azure-specific transport and
-publication remain adapter-local. No cross-repository framework or vendored
-Reference file is changed by this fix.
