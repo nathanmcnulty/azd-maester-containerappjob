@@ -197,6 +197,100 @@ Describe 'Complete keyless ARM responses through the provisioning guard' {
       $reads | Should -Be @('group','resources','storages','account','roles')
     }
   }
+  It 'allows ordinary nested, extension and unrelated resources without extra requests' {
+    InModuleScope Maester-KeylessMigration {
+      $rg = $pages.group.Body.id
+      $items = $pages.resources.Body.value
+      $items[0].type = 'microsoft.app/MANAGEDENVIRONMENTS'
+      $items += @(
+        @{id="$rg/providers/Microsoft.Resources/deployments/provision";type='Microsoft.Resources/deployments'}
+        @{id="$rg/providers/Microsoft.Network/virtualNetworks/hub/subnets/jobs";type='Microsoft.Network/virtualNetworks/subnets'}
+        @{id="$rg/providers/Microsoft.App/jobs/job/executions/run";type='Microsoft.App/jobs/executions'}
+        @{id="$rg/providers/Microsoft.Web/sites/providers";type='Microsoft.Web/sites'}
+        @{id="$rg/providers/Microsoft.App/jobs/job/providers/Microsoft.Insights/diagnosticSettings/export";type='Microsoft.Insights/diagnosticSettings'}
+      )
+      $pages.resources.Body = @{count=$items.Count;value=$items}
+      Assert-MaesterKeylessProvisioning @bound
+      $reads | Should -Be @('group','resources','storages','account','roles')
+    }
+  }
+  It 'refuses a contradictory or incomplete resource before dispatch for <Path>' -ForEach @(
+    @{Path='Microsoft.App/jobs/job';Declared='Microsoft.Resources/deployments'}
+    @{Path='Microsoft.Resources/deployments/main';Declared='Microsoft.App/jobs'}
+    @{Path='Microsoft.App/managedEnvironments/env2';Declared='Microsoft.Web/sites'}
+    @{Path='Microsoft.Storage/storageAccounts/second';Declared='Microsoft.Network/virtualNetworks'}
+    @{Path='Microsoft.App/jobs/job/executions/run';Declared='Microsoft.App/jobs'}
+    @{Path='Microsoft.App/jobs/job/providers/Microsoft.Insights/diagnosticSettings/d';Declared='Microsoft.App/jobs'}
+    @{Path='Microsoft.App/jobs';Declared='Microsoft.App/jobs'}
+    @{Path='Microsoft.App/jobs/';Declared='Microsoft.App/jobs'}
+  ) {
+    InModuleScope Maester-KeylessMigration -Parameters @{Suffix=$Path;Declared=$Declared} {
+      $pages.resources.Body.value += @{id="$($pages.group.Body.id)/providers/$Suffix";type=$Declared}
+      $pages.resources.Body.count++
+      { Assert-MaesterKeylessProvisioning @bound } | Should -Throw '*resource*'
+      $reads | Should -Be @('group','resources')
+    }
+  }
+  It 'checks <Case> against the actual job principal and a subscription assignment' -ForEach @(
+    @{Case='reader';Role='2a2b9908-6ea1-4ae2-8e65-a410df84e7d1';Failure=$null}
+    @{Case='writer';Role='BA92F5B4-2D11-453D-A403-E96B0029C9FE';Failure='*Broad job Blob writer*'}
+    @{Case='volume';Role='2a2b9908-6ea1-4ae2-8e65-a410df84e7d1';Failure='*Job volume*'}
+    @{Case='malformed';Role=$null;Failure='*Invalid migration role definition ID*'}
+  ) {
+    InModuleScope Maester-KeylessMigration -Parameters @{Case=$Case;Role=$Role;Failure=$Failure} {
+      $jobId = "$($pages.group.Body.id)/providers/Microsoft.App/jobs/assessment"
+      $principal = '44444444-4444-4444-8444-444444444444'
+      $volumes = @(if ($Case -eq 'volume') { @{name='old';storageType='AzureFile'} })
+      $pages.resources.Body.value += @{id=$jobId;type='microsoft.app/jobs'}
+      $pages.resources.Body.count++
+      $pages.Insert(4, 'job', @{Path="${jobId}?api-version=2024-03-01"; Body=@{
+        id=$jobId;identity=@{principalId=$principal};properties=@{template=@{volumes=$volumes}}
+      }})
+      $properties = $pages.roles.Body.value[0].properties
+      $properties.principalId = $principal
+      $properties.roleDefinitionId = if ($Role) {
+        "/subscriptions/$($bound.SubscriptionId)/providers/Microsoft.Authorization/roleDefinitions/$Role"
+      } else { 'not-an-arm-id' }
+      if ($Failure) { { Assert-MaesterKeylessProvisioning @bound } | Should -Throw $Failure }
+      else { Assert-MaesterKeylessProvisioning @bound }
+      $reads | Should -Be @('group','resources','storages','account','job','roles')
+    }
+  }
+  It 'accepts a reader at <Level> scope with <Definition> role definition' -ForEach @(
+    @{Level='account';Definition='tenant'}
+    @{Level='group';Definition='subscription'}
+    @{Level='subscription';Definition='subscription'}
+    @{Level='management';Definition='management'}
+    @{Level='management';Definition='tenant'}
+    @{Level='tenant';Definition='tenant'}
+  ) {
+    InModuleScope Maester-KeylessMigration -Parameters @{Level=$Level;Definition=$Definition} {
+      $scopes = @{account=$pages.account.Body.id;group=$pages.group.Body.id;subscription="/subscriptions/$($bound.SubscriptionId)"
+        management='/providers/Microsoft.Management/managementGroups/landing-zones';tenant=''}
+      $assignment = $pages.roles.Body.value[0]
+      $assignment.id = "$($scopes[$Level])/providers/Microsoft.Authorization/roleAssignments/33333333-3333-4333-8333-333333333333"
+      $assignment.properties.roleDefinitionId = "$($scopes[$Definition])/providers/Microsoft.Authorization/roleDefinitions/2A2B9908-6EA1-4AE2-8E65-A410DF84E7D1"
+      Assert-MaesterKeylessProvisioning @bound
+      $reads | Should -Be @('group','resources','storages','account','roles')
+    }
+  }
+  It 'validates the entire role definition even for an unrelated principal (<_>)' -ForEach @(
+    'not-an-arm-id'
+    '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1'
+    '/providers/Microsoft.Authorization/roleDefinitions/not-a-guid'
+    '/providers/Microsoft.Authorization/roleDefinitions/00000000-0000-0000-0000-000000000000'
+    '/providers/Microsoft.Authorization/roleAssignments/2a2b9908-6ea1-4ae2-8e65-a410df84e7d1'
+    '/providers/Microsoft.Authorization/roleDefinitions/2a2b9908-6ea1-4ae2-8e65-a410df84e7d1/'
+    '/providers/Microsoft.Authorization/roleDefinitions/2a2b9908-6ea1-4ae2-8e65-a410df84e7d1?fragment'
+    '/providers/Microsoft.Management/managementGroups/../providers/Microsoft.Authorization/roleDefinitions/2a2b9908-6ea1-4ae2-8e65-a410df84e7d1'
+    '/other/providers/Microsoft.Authorization/roleDefinitions/2a2b9908-6ea1-4ae2-8e65-a410df84e7d1'
+  ) {
+    InModuleScope Maester-KeylessMigration -Parameters @{Definition=$_} {
+      $pages.roles.Body.value[0].properties.roleDefinitionId = $Definition
+      { Assert-MaesterKeylessProvisioning @bound } | Should -Throw '*Invalid migration role definition ID*'
+      $reads | Should -Be @('group','resources','storages','account','roles')
+    }
+  }
   It 'blocks <Fault> at <Page> without a retry or further reads' -ForEach @(
     foreach ($page in 'resources','storages','roles') {
       @{Page=$page;Fault='header';Reply=@{Headers=@{'X-Ms-ContinuationToken'=''}}}

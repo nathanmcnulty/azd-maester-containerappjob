@@ -90,6 +90,51 @@ function Invoke-MaesterMigrationRead {
   } finally { $token = $null }
 }
 
+function Assert-MaesterMigrationResourceType {
+  param([string]$GroupId, $Resource)
+  $id = $Resource['id']
+  if (-not $id.StartsWith("$GroupId/providers/", [StringComparison]::OrdinalIgnoreCase) -or
+      $id -match '[?#\\\s]' -or $id.Contains('..')) { throw 'Invalid resource in migration inventory.' }
+
+  # ARM children append type/name pairs. An extension starts its own provider
+  # namespace. A name equal to "providers" is still just a name.
+  $parts = $id.Substring($GroupId.Length + 1).Split('/')
+  if ($parts.Length % 2 -or $parts -contains '' -or $parts -contains '.') {
+    throw 'Incomplete resource path in migration inventory.'
+  }
+  $type = ''
+  for ($i = 0; $i -lt $parts.Length; $i += 2) {
+    if ($parts[$i] -ieq 'providers') {
+      if ($i + 3 -ge $parts.Length -or $parts[$i + 2] -ieq 'providers') {
+        throw 'Incomplete provider path in migration inventory.'
+      }
+      $type = $parts[$i + 1]
+    } else {
+      $type += '/' + $parts[$i]
+    }
+  }
+  if ($Resource['type'] -isnot [string] -or $type.Contains('%') -or
+      -not [string]::Equals($type, $Resource['type'], [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Migration resource type does not match its ARM ID.'
+  }
+}
+
+function Get-MaesterMigrationRoleGuid {
+  param([string]$DefinitionId, [string]$SubscriptionId, [string]$GroupId, [string]$AccountId)
+  # The assignment can be inherited. A built-in definition may also be tenant-relative.
+  if ($DefinitionId -notmatch '\A(?<scope>.*)/providers/Microsoft\.Authorization/roleDefinitions/(?<role>[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\z') {
+    throw 'Invalid migration role definition ID.'
+  }
+  $roleId = $Matches.role
+  $scope = $Matches.scope
+  if ([guid]$roleId -eq [guid]::Empty -or
+      ($scope -notin @('', "/subscriptions/$SubscriptionId", $GroupId, $AccountId) -and
+       $scope -notmatch '\A/providers/Microsoft\.Management/managementGroups/(?!\.{1,2}\z)[a-z0-9_.()-]{1,90}\z')) {
+    throw 'Invalid migration role definition ID.'
+  }
+  return $roleId
+}
+
 function Assert-MaesterKeylessProvisioning {
   [CmdletBinding()]
   param(
@@ -113,9 +158,10 @@ function Assert-MaesterKeylessProvisioning {
   $jobPrincipals = [Collections.Generic.List[string]]::new()
   $accounts = [Collections.Generic.List[object]]::new()
   foreach ($resource in $resources['value']) {
-    if ($resource['type'] -isnot [string] -or [string]::IsNullOrWhiteSpace($resource['type'])) { throw 'Missing migration resource type.' }
+    Assert-MaesterMigrationResourceType -GroupId $groupId -Resource $resource
+  }
+  foreach ($resource in $resources['value']) {
     $id = $resource['id']
-    if (-not $id.StartsWith("$groupId/providers/", [StringComparison]::OrdinalIgnoreCase) -or $id -match '[?#\s]' -or $id.Contains('..')) { throw 'Invalid resource in migration inventory.' }
     switch ([string]$resource['type']) {
       'Microsoft.App/jobs' {
         $job = Invoke-MaesterMigrationRead @context -Path "${id}?api-version=2024-03-01"
@@ -152,8 +198,10 @@ function Assert-MaesterKeylessProvisioning {
       if ($role['properties'] -isnot [Collections.IDictionary] -or $role['properties']['principalId'] -isnot [string] -or
           [string]::IsNullOrWhiteSpace($role['properties']['principalId']) -or $role['properties']['roleDefinitionId'] -isnot [string] -or
           [string]::IsNullOrWhiteSpace($role['properties']['roleDefinitionId'])) { throw 'Incomplete role assignment entry.' }
+      $roleId = Get-MaesterMigrationRoleGuid -DefinitionId $role['properties']['roleDefinitionId'] `
+        -SubscriptionId $SubscriptionId -GroupId $groupId -AccountId $account['id']
       if ($role['properties']['principalId'] -in $jobPrincipals -and
-          ([string]$role['properties']['roleDefinitionId']).Split('/')[-1] -in @('ba92f5b4-2d11-453d-a403-e96b0029c9fe', 'b7e6dc6d-f1e8-4753-8033-0f276bb0955b')) {
+          $roleId -in @('ba92f5b4-2d11-453d-a403-e96b0029c9fe', 'b7e6dc6d-f1e8-4753-8033-0f276bb0955b')) {
         $blockers.Add("Broad job Blob writer (Contributor/Owner): $($role['id'])")
       }
     }
