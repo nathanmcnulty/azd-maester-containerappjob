@@ -1,8 +1,19 @@
 # Integration seams between the reviewed runtime, publisher guards and drift stack.
 Describe 'Integrated validation candidate' {
-  BeforeAll { $root = Split-Path $PSScriptRoot -Parent }
+  BeforeAll {
+    $root = Split-Path $PSScriptRoot -Parent
+    $runtimePath = Join-Path $root 'scripts/Maester-RuntimeFiles.psm1'
+    $priorRuntime = @(Get-Module -All Maester-RuntimeFiles | Where-Object Path -CEQ $runtimePath)
+    $runtime = Import-Module $runtimePath -PassThru -ErrorAction Stop
+  }
+  AfterAll {
+    # Pester resolves mocks by module name. Release only our own import,
+    # including its nested setup helper, and leave a caller's module intact.
+    if ($runtime -and $priorRuntime -notcontains $runtime) {
+      Remove-Module -ModuleInfo $runtime -Force -ErrorAction Stop
+    }
+  }
   It 'stages exact drift helper bytes for both production runtime modes without input packages' -ForEach @(@{ ACR = $true }, @{ ACR = $false }) {
-    Import-Module (Join-Path $root 'scripts/Maester-RuntimeFiles.psm1') -Force
     Mock Save-MaesterPublicArtifact -ModuleName Maester-RuntimeFiles { param($OutFile) Set-Content $OutFile 'archive fixture' }
     Mock Get-FileHash -ModuleName Maester-RuntimeFiles {
       param($LiteralPath)
