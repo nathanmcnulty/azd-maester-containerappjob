@@ -3,19 +3,19 @@
   "components": [
     {
       "id": "graph-delegated-authentication",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "sourceRepository": "https://github.com/nathanmcnulty/azd-reference",
-      "sourceRevision": "552ade2f0267e6872bd681f9a1d8a67ac72d055b",
+      "sourceRevision": "7a9acb61881b9be057f17e8c39d97ca9f68c0679",
       "files": [
         {
           "source": "components/powershell/graph-delegated-authentication/Azd.GraphAuthentication.psd1",
           "target": "scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psd1",
-          "sha256": "39dbd54429ca79dbb5f28440175e331d6d5f8b5a70f0082afeaeb5d6b1be95bd"
+          "sha256": "89b67aa08ecca81aa61e30f3b971fe37ce10e8cc1537378c8103a09e5cd67afd"
         },
         {
           "source": "components/powershell/graph-delegated-authentication/Azd.GraphAuthentication.psm1",
           "target": "scripts/vendor/Azd.GraphAuthentication/Azd.GraphAuthentication.psm1",
-          "sha256": "c9eefb605c3fd685e3a3b7fdc849303779eccdbff6bf08ecde7bbb7929504b17"
+          "sha256": "200839d883d648a65ba0cec58d898074f4752fb677144a266b5f2949c848e5b6"
         }
       ]
     },
@@ -172,14 +172,14 @@
     },
     {
       "id": "maester-report-webapp",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "sourceRepository": "https://github.com/nathanmcnulty/azd-reference",
-      "sourceRevision": "79f0608c672639aae0f0ed96d160b1eb17cfc08f",
+      "sourceRevision": "7a9acb61881b9be057f17e8c39d97ca9f68c0679",
       "files": [
         {
           "source": "components/bicep/maester-report-webapp/maester-report-webapp.bicep",
           "target": "infra/vendor/Azd.MaesterReportWebApp/maester-report-webapp.bicep",
-          "sha256": "4b12708c76489f3f20e031fdafc706a3062276ef4a83fda7f5109f4cbd902972"
+          "sha256": "2bd2e6b93d29dcc8fdf97df8e2ac0357b89559c2f09ed511fc945886cca474b1"
         }
       ]
     }

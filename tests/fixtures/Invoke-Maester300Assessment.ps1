@@ -22,7 +22,7 @@ if ([Environment]::ProcessPath -cne $Engine -or $PSHOME -cne [IO.Path]::GetDirec
     [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne 'X64' -or [Environment]::Version.Major -ne 10) {
   throw "Unexpected assessment engine: $([Environment]::ProcessPath), PSHOME=$PSHOME, PowerShell=$($PSVersionTable.PSVersion), .NET=$([Environment]::Version)"
 }
-Import-Module "$ModuleRoot/Microsoft.Graph.Authentication/2.41.0/Microsoft.Graph.Authentication.psd1"
+Import-Module "$ModuleRoot/Microsoft.Graph.Authentication/2.42.0/Microsoft.Graph.Authentication.psd1"
 # The Graph import also initializes PowerShell's default module paths.
 $env:PSModulePath = "${ModuleRoot}:$PSHOME/Modules"
 $withPester = $Scenario -ceq 'Mixed'
@@ -136,8 +136,8 @@ Describe 'Offline custom compatibility' {
     throw "Unexpected loaded Maester identity in $Scenario."
   }
   if ($withPester) {
-    if ($loadedPester.Count -ne 1 -or $loadedPester[0].Path -cne "$ModuleRoot/Pester/6.2.0/Pester.psm1" -or
-        $loadedPester[0].Version -ne [version]'6.2.0') {
+    if ($loadedPester.Count -ne 1 -or $loadedPester[0].Path -cne "$ModuleRoot/Pester/6.3.0/Pester.psm1" -or
+        $loadedPester[0].Version -ne [version]'6.3.0') {
       throw "Unexpected loaded Pester identity in $Scenario."
     }
   }

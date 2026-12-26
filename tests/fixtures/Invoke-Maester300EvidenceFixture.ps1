@@ -180,7 +180,7 @@ function Invoke-Maester {
       @(Get-ChildItem -LiteralPath $Path -Force).Count) { throw 'Unexpected candidate invocation.' }
   if ((Get-Module Maester).Path -cne "$Root/modules/Maester/3.0.0/Maester.psm1") { throw 'Wrong Maester module.' }
   if (Microsoft.Graph.Authentication\Get-MgContext) { throw 'Offline qualification requires an empty Graph context.' }
-  if ((Get-Module Pester).Path -cne "$Root/modules/Pester/6.2.0/Pester.psm1") { throw 'Wrong Pester module.' }
+  if ((Get-Module Pester).Path -cne "$Root/modules/Pester/6.3.0/Pester.psm1") { throw 'Wrong Pester module.' }
   $parameters = @{} + $PSBoundParameters
   $parameters.Path = $tests
   $parameters.ExcludeTestId = @('GATE.1002')

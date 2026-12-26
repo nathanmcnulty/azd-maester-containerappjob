@@ -18,7 +18,7 @@ try {
   Copy-Item -LiteralPath "$project/scripts" -Destination $candidate -Recurse
   $lock = Get-Content -LiteralPath "$project/runtime-packages.lock.json" -Raw | ConvertFrom-Json
   $maester = @($lock.packages | Where-Object name -CEQ 'Maester')
-  if ($maester.Count -ne 1 -or $maester[0].version -cne '2.3.0') { throw 'Expected the reviewed production rollback pin 2.3.0.' }
+  if ($maester.Count -ne 1 -or $maester[0].version -cne '3.0.0') { throw 'Expected the deployable Maester 3.0.0 pin.' }
   $maester[0].version = '3.0.0'
   $maester[0].sha256 = '56803C2BFE4091DD25F9A3E2BE5B946805DDC8794D08C24C9835B096EF663C10'
   $lock | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$candidate/runtime-packages.lock.json"

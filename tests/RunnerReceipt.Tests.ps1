@@ -7,7 +7,13 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     $staged = Join-Path $TestDrive 'mounted'
     New-Item -ItemType Directory $staged | Out-Null
     foreach ($name in 'Invoke-MaesterContainerJob.ps1','Maester.AssessmentEvidence.psm1') { Copy-Item (Join-Path $repo "scripts/$name") $staged }
-    Copy-Item (Join-Path $repo 'runtime-packages.lock.json') $staged
+    $stagedLock = Join-Path $staged 'runtime-packages.lock.json'
+    $deployableLock = Get-Content -LiteralPath (Join-Path $repo 'runtime-packages.lock.json') -Raw
+    $legacyLock = $deployableLock | ConvertFrom-Json
+    $legacyMaester = $legacyLock.packages | Where-Object name -CEQ 'Maester'
+    $legacyMaester.version = '2.3.0'
+    $legacyMaester.sha256 = '95F720822D04271F5E15F4665BC017111DC72E17B97E5D0525CB4EC2FF5BD0B0'
+    $legacyLock | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $stagedLock
     $moduleRoot = Join-Path $TestDrive 'Maester'
     New-Item -ItemType Directory (Join-Path $moduleRoot 'tests/Maester/Entra') -Force | Out-Null
     Set-Content (Join-Path $moduleRoot 'tests/fixture.Tests.ps1') '# offline fixture, never executed'
@@ -267,4 +273,53 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     { & (Join-Path $staged 'Invoke-MaesterContainerJob.ps1') } | Should -Throw '*executionIdentityMissing*'
     $global:ReceiptRunner.Auth | Should -Be 0
   }
+  It 'uses the deployable 3.0 pin and uploads verified native evidence' {
+    $legacyBytes = Get-Content -LiteralPath $stagedLock -Raw
+    $deployableLock | Set-Content -LiteralPath $stagedLock
+    $fixtureVersions.Maester = '3.0.0'
+    $nativeModule = New-Module -Name Maester -ScriptBlock {
+      function Invoke-Maester {
+        param($OutputFolder, [string[]]$TestId)
+        if (($TestId -join ',') -cne 'MT.1068,MT.1069') { throw 'Unexpected hosted selection' }
+        $report = Join-Path $OutputFolder 'assessment.html'
+        '<html>native fixture</html>' | Set-Content -LiteralPath $report
+        [pscustomobject]@{
+          CatalogVersion = '3.0.0'; SchemaVersion = '2.1'; EndOfJson = 'EndOfJson'
+          Selection = [pscustomobject]@{ DryRun = $false }
+          OutputFiles = [pscustomobject]@{ OutputHtmlFile = $report }
+          Tests = @(
+            [pscustomobject]@{ Id = 'MT.1068'; Format = 'Native'; Result = 'Passed' }
+            [pscustomobject]@{ Id = 'MT.1069'; Format = 'Native'; Result = 'Failed' }
+            [pscustomobject]@{ Id = 'MT.1238'; Format = 'Native'; Result = 'NotRun' }
+          )
+          TotalCount = 3; PassedCount = 1; FailedCount = 1; InvestigateCount = 0
+          SkippedCount = 0; NotRunCount = 1; ErrorCount = 0
+        }
+      }
+      function Export-MtTestResultXml {
+        param($Result, $Path, $Format)
+        '<testsuites tests="2"/>' | Set-Content -LiteralPath $Path
+      }
+      Export-ModuleMember -Function Invoke-Maester
+    }
+    & $importModuleCommand -ModuleInfo $nativeModule -Global
+    try {
+      $null = & (Join-Path $staged 'Invoke-MaesterContainerJob.ps1')
+      $global:ReceiptRunner.Uploads.Count | Should -Be 3
+      $r = $global:ReceiptRunner.Receipt
+      $r.Runtime.Modules.Maester | Should -BeExactly '3.0.0'
+      $r.Assessment.Counts.NotRunCount | Should -Be 1
+      $r.Assessment.JunitTests | Should -Be 2
+      if ($PSVersionTable.PSVersion.ToString() -ceq '7.6.6') {
+        $verified = Assert-MaesterValidationReceipt -Json $global:ReceiptRunner.ReceiptJson `
+          -ExecutionName $r.ExecutionName -ExpectedSource $r.Source -ExpectedModules $r.Runtime.Modules -NotBefore ([datetimeoffset]::UtcNow.AddMinutes(-1)) -ExpectWebApp $false
+        $verified.Assessment.Outcome | Should -Be 'Completed'
+      }
+    } finally {
+      Remove-Module -ModuleInfo $nativeModule -Force
+      $legacyBytes | Set-Content -LiteralPath $stagedLock
+      $fixtureVersions.Maester = '2.3.0'
+    }
+  }
+
 }

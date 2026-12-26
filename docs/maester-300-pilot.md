@@ -1,11 +1,37 @@
 # Maester 3.0 Container Apps Job qualification
 
+
+## Breaking change for administrators
+
+The deployable default uses Maester **3.0.0**. The scheduled assessment runs
+only MT.1068 and MT.1069 by default, using the existing `Policy.Read.All`
+application role. Other built-ins and packs appear as unselected coverage or
+are absent from the report. Exchange, Teams, Azure, entitlement, and other
+checks are outside this selection, even if their connectors are enabled.
+Approved custom-package and drift runs use the retained Maester 2.3.0 runtime bundle.
+
+Set the Bicep parameter `enableAdditionalGraphChecks` to `true` in the deployment parameters. This adds only
+the licensed checks below. Review and consent to their application roles
+through your existing administrator workflow before enabling them.
+
+| Checks when selected and licensed | Graph application permission |
+| --- | --- |
+| Guest and privileged-role access reviews (CIS.M365.5.3.2–5.3.3) | [AccessReview.Read.All](https://learn.microsoft.com/graph/api/resources/accessreviewsv2-overview?view=graph-rest-1.0) |
+| iOS and Android app protection (MT.1238–MT.1251) | [DeviceManagementApps.Read.All](https://learn.microsoft.com/en-us/graph/api/intune-shared-iosmanagedappprotection-list?view=graph-rest-beta) |
+
+These built-in checks can run with the applicable Graph connection and
+license. The pilot did not execute their real Graph requests. The top-level
+catalog scope list also covers checks outside the selected run, including
+license-dependent checks and optional packs such as ZTA. Evaluate grants
+against the endpoints used by the tests you enable. Additional grants are
+opt-in through an administrator's existing consent process. The template
+does not add them automatically.
+
 ## Candidate and decision
 
 Qualify **Maester 3.0.0** from PowerShell Gallery, SHA-256
 `56803c2bfe4091dd25f9a3e2be5b946805ddc8794d08c24c9835b096ef663c10`.
-Keep the deployable Container pin at **2.3.0** until the assessment and host
-gates below pass. On 2026-12-02 GitHub release metadata showed 3.0.0 as the latest
+The local pilot compared 3.0.0 with the previous 2.3.0 baseline. On 2026-12-02 GitHub release metadata showed 3.0.0 as the latest
 non-draft stable release (2026-11-30), 3.1.0-preview04 as the newest prerelease,
 and 3.0.0-rc84 as the last 3.0 prerelease. Gallery listings agree and the
 December 1 announcement supersedes the earlier README preview warning. Pin the
@@ -47,7 +73,7 @@ identifies the bundle inputs and runner at this revision.
 
 - **Runtime and delivery.** Upstream requires PowerShell 7.4+ and Graph
   Authentication 2.27.0+. Keep the Container runtime at PowerShell 7.6.6 /
-  .NET 10 Linux x64 and Graph Authentication 2.41.0. Keep Pester 6.2.0 for
+  .NET 10 Linux x64 and Graph Authentication 2.42.0. Keep Pester 6.3.0 for
   approved legacy custom cases. Leave Az.Accounts, DNS, Exchange, Teams and
   their dependency pins in place until workload-by-workload validation. The
   runtime receipt confirms core imports. The other package hashes and extraction

@@ -11,8 +11,8 @@ Describe 'Canonical target guard provenance' {
     }
     $coordinator = @($lock.components | Where-Object id -eq 'graph-delegated-authentication')
     $coordinator.Count | Should -Be 1
-    $coordinator[0].version | Should -BeExactly '1.1.0'
-    $coordinator[0].sourceRevision | Should -BeExactly '552ade2f0267e6872bd681f9a1d8a67ac72d055b'
+    $coordinator[0].version | Should -BeExactly '1.2.0'
+    $coordinator[0].sourceRevision | Should -BeExactly '7a9acb61881b9be057f17e8c39d97ca9f68c0679'
     $coordinator[0].files.Count | Should -Be 2
     foreach ($file in $coordinator[0].files) {
       (Get-FileHash -LiteralPath (Join-Path $root $file.target) -Algorithm SHA256).Hash.ToLowerInvariant() | Should -BeExactly $file.sha256
@@ -48,7 +48,7 @@ Describe 'Owned cleanup authority stays separately declared' {
 }
 
 Describe 'Consent documentation follows distinct component pins' {
-  It 'documents the current hooks version separately from the unchanged coordinator' {
+  It 'documents the current hooks version and coordinator versions separately' {
     $root = Split-Path $PSScriptRoot -Parent
     $lock = Get-Content (Join-Path $root 'azd-components.lock.json') -Raw | ConvertFrom-Json
     $hooks = $lock.components | Where-Object id -EQ 'maester-azd-hooks'

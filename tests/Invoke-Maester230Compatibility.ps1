@@ -8,8 +8,8 @@ permissions, live workload coverage, publication, or a native Azure host.
 [CmdletBinding()]
 param([string]$MaesterManifest)
 $ErrorActionPreference = 'Stop'
-Import-Module Microsoft.Graph.Authentication -RequiredVersion 2.41.0 -ErrorAction Stop
-Import-Module Pester -RequiredVersion 6.2.0 -Force
+Import-Module Microsoft.Graph.Authentication -RequiredVersion 2.42.0 -ErrorAction Stop
+Import-Module Pester -RequiredVersion 6.3.0 -Force
 if ($MaesterManifest) { Import-Module -Name $MaesterManifest -Force }
 else { Import-Module Maester -RequiredVersion 2.3.0 -Force }
 $module = Get-Module Maester

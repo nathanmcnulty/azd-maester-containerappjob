@@ -12,7 +12,8 @@ Describe 'Maester runner result boundary' {
     $start = $source.IndexOf('Write-Output "Running Invoke-Maester')
     $end = $source.IndexOf('# Publish to web app', $start)
     if ($start -lt 0 -or $end -le $start) { throw 'Could not isolate the production Maester run and report block.' }
-    $runBlock = $source.Substring($start, $end - $start)
+    # The extracted legacy assessment ends in its enclosing branch.
+    $runBlock = "if (`$true) {`n" + $source.Substring($start, $end - $start)
     $harness = @'
 $ErrorActionPreference = 'Continue'
 Import-Module (Join-Path $env:RUNNER_TEST_ROOT 'scripts/Maester.AssessmentEvidence.psm1') -Force

@@ -621,8 +621,9 @@ if ($EnableMaester300Evidence) {
     throw 'assessment.v3.candidateLockRequired'
   }
 }
-elseif ($moduleVersions['Maester'] -eq '3.0.0') {
-  throw 'assessment.v3.explicitEnablementRequired'
+$useHostedMaester = $moduleVersions['Maester'] -ceq '3.0.0' -and -not $EnableMaester300Evidence
+if ($useHostedMaester -and ($EnableCustomTests -or $EnableApprovedDrift)) {
+  throw 'Approved custom and drift assessments require the retained Maester 2.3.0 runtime bundle.'
 }
 
 # Read config from environment variables
@@ -900,7 +901,10 @@ $tempRoot = $null
 $approvedDriftRun = $null
 $approvedDriftPrimaryFailure = $null
 $approvedDriftReceipt = $null
-if ($EnableMaester300Evidence) {
+if ($useHostedMaester) {
+  $tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-').FullName
+}
+elseif ($EnableMaester300Evidence) {
   $tempRoot = [IO.Directory]::CreateTempSubdirectory('maester-300-').FullName
 }
 elseif (-not $EnableApprovedDrift -and -not $EnableCustomTests) {
@@ -910,6 +914,15 @@ elseif (-not $EnableApprovedDrift -and -not $EnableCustomTests) {
 
 $approvedDriftRun = $null
 try {
+if ($useHostedMaester) {
+  $junitPath = Join-Path $tempRoot 'assessment-junit.xml'
+  $hostedAssessment = Invoke-MaesterHostedAssessment -OutputDirectory $tempRoot -JUnitPath $junitPath `
+    -IncludeAdditionalGraphChecks:($env:MAESTER_ENABLE_ADDITIONAL_GRAPH_CHECKS -ieq 'true')
+  $outputHtmlPath = $hostedAssessment.ReportPath
+  $assessmentEvidence = $hostedAssessment.Evidence
+  $maesterOutput = @($hostedAssessment.Result)
+}
+else {
 if ($EnableMaester300Evidence) {
   $testsPath = Join-Path $tempRoot 'no-custom-tests'
   $null = New-Item -ItemType Directory -Path $testsPath -ErrorAction Stop
@@ -1040,7 +1053,7 @@ try {
       $pesterWitnessPath = Join-Path $tempRoot 'pester-engine.nunit3.xml'
       if (Test-Path -LiteralPath $pesterWitnessPath) { throw 'assessment.v3.engineWitnessAlreadyExists' }
       # Maester 3.0.0 replaces JUnit XML with its converted rows. NUnit3
-      # remains owned by Pester 6.2.0 and records failed discovery and setup.
+      # remains owned by Pester 6.3.0 and records failed discovery and setup.
       $pesterConfig.TestResult.OutputFormat = 'NUnit3'
       $pesterConfig.TestResult.OutputPath = $pesterWitnessPath
       $pesterInvocationStartedAt = [datetimeoffset]::UtcNow
@@ -1099,6 +1112,8 @@ elseif ($EnableMaester300Evidence) {
 else {
   $outputHtmlPath = Join-Path $tempRoot 'assessment.html'
   $assessmentEvidence = Get-MaesterAssessmentEvidence -Output $maesterOutput -JunitPath $junitPath -TestsPath $testsPath -ReportPath $outputHtmlPath -ErrorAction Stop
+}
+
 }
 
 if ($EnableCustomTests) {
@@ -1221,7 +1236,7 @@ finally {
   if ($EnableCustomTests -and $tempRoot) {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction Stop
   }
-  if ($EnableMaester300Evidence) {
+  if (($EnableMaester300Evidence -or $useHostedMaester) -and $tempRoot) {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction Stop
   }
   if ($EnableApprovedDrift -and $null -ne $approvedDriftRun) {

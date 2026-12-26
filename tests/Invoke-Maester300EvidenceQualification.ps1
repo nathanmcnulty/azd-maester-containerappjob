@@ -14,7 +14,7 @@ try {
   }
   $lock = Get-Content -LiteralPath "$repo/runtime-packages.lock.json" -Raw | ConvertFrom-Json
   $pin = $lock.packages | Where-Object name -CEQ 'Maester'
-  if ($pin.version -cne '2.3.0') { throw 'Expected the production rollback pin.' }
+  if ($pin.version -cne '3.0.0') { throw 'Expected the deployable Maester 3.0.0 pin.' }
   $pin.version = '3.0.0'
   $pin.sha256 = '56803C2BFE4091DD25F9A3E2BE5B946805DDC8794D08C24C9835B096EF663C10'
   $lock | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath "$staged/runtime-packages.lock.json"

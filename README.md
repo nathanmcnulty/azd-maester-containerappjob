@@ -10,6 +10,8 @@ Deploys a production-style Maester automation solution on Azure with:
 - Optional App Service + Easy Auth portal in WebApp mode
 - [Offline Static Web Apps Standard publisher contract](publisher/README.md) for a separately reviewed publisher
 
+The deployed assessment uses Maester **3.0.0** and defaults to two Entra authorization-policy checks. See the [coverage and permission changes](docs/maester-300-pilot.md).
+
 ## Quickstart (recommended)
 
 After `azd init -t nathanmcnulty/azd-maester-containerappjob`, run from the template root:
@@ -18,7 +20,7 @@ After `azd init -t nathanmcnulty/azd-maester-containerappjob`, run from the temp
 
 ## Versioning and shared components
 
-This template uses the stable Maester module `2.3.0`. Shared azd hooks,
+This template uses the stable Maester module `3.0.0`. Shared azd hooks,
 permission setup, and the optional report web app are vendored from
 `nathanmcnulty/azd-reference` and recorded in `azd-components.lock.json`.
 
