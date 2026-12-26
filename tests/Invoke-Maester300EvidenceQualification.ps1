@@ -33,7 +33,7 @@ try {
     "$root/engine/pwsh", '-NoLogo', '-NoProfile', '-NonInteractive', '-File')
   & /usr/bin/env @launch "$repo/scripts/Install-LockedModules.ps1" -LockPath "$staged/runtime-packages.lock.json" -PackageDirectory $PackageDirectory -DestinationRoot "$root/modules"
   if ($LASTEXITCODE -ne 0) { throw 'Locked candidate install failed.' }
-  foreach ($scenario in 'WithPester','MissingPester') {
+  foreach ($scenario in 'WithPester','Profile','MissingPester') {
     if ($scenario -ceq 'MissingPester') { Move-Item -LiteralPath "$root/modules/Pester" -Destination "$root/hidden-pester" }
     & /usr/bin/env @launch "$PSScriptRoot/fixtures/Invoke-Maester300EvidenceFixture.ps1" -Root $root -Scenario $scenario
     if ($LASTEXITCODE -ne 0) { throw "Candidate fixture failed in $scenario." }

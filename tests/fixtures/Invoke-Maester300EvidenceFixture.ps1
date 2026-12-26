@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][string]$Root,
-  [Parameter(Mandatory)][ValidateSet('WithPester','MissingPester')][string]$Scenario
+  [Parameter(Mandatory)][ValidateSet('WithPester','Profile','MissingPester')][string]$Scenario
 )
 
 $ErrorActionPreference = 'Stop'
@@ -51,45 +51,6 @@ function Protect-MaesterTransport {
   } $transport
 }
 
-$tests = "$Root/controls-$Scenario"
-$null = New-Item -ItemType Directory -Path "$tests/Custom"
-@'
-function Test-EvidenceNativePass {
-  [MaesterTest(Id = 'GATE.1001', Title = 'Native pass', Service = 'None')]
-  [CmdletBinding()]
-  param()
-  return $true
-}
-'@ | Set-Content -LiteralPath "$tests/Test.GATE.1001.ps1"
-@'
-function Test-EvidenceNativeError {
-  [MaesterTest(Id = 'GATE.1002', Title = 'Native exception', Service = 'None')]
-  [CmdletBinding()]
-  param()
-  throw [IO.IOException]::new('Synthetic execution error.')
-}
-'@ | Set-Content -LiteralPath "$tests/Test.GATE.1002.ps1"
-@'
-function Test-EvidenceInvestigate {
-  [MaesterTest(Id = 'GATE.1006', Title = 'Investigation', Service = 'None')]
-  [CmdletBinding()]
-  param()
-  Add-MtTestResultDetail -Result 'Synthetic observation.' -Investigate
-  return $true
-}
-'@ | Set-Content -LiteralPath "$tests/Test.GATE.1006.ps1"
-foreach ($id in 'GATE.1001','GATE.1002','GATE.1006') { 'Offline evidence control' | Set-Content -LiteralPath "$tests/Test.$id.md" }
-@'
-Describe 'Compatibility' {
-  It 'GATE.1003: Pester pass' {
-    if ($env:MAESTER_EVIDENCE_FIXTURE_SLOW -eq '1') { Start-Sleep -Milliseconds 500 }
-    42 | Should -Be 42
-  }
-  It 'GATE.1004: Pester policy finding' { 42 | Should -Be 7 }
-  It 'GATE.1005: Pester skip' -Skip {}
-}
-'@ | Set-Content -LiteralPath "$tests/Custom/Compatibility.Tests.ps1"
-
 $runner = "$Root/candidate/Invoke-MaesterContainerJob.ps1"
 $env:CONTAINER_APP_JOB_EXECUTION_NAME = 'offline-execution'
 $env:STORAGE_ACCOUNT_NAME = 'offline'
@@ -105,9 +66,11 @@ $fixtureTenant = '19620426-7374-4a86-bbae-58e8871726cc'
 $dataElement = [regex]'<script type="application/octet-stream" id="maester-report-data" data-encoding="gzip\+base64">([A-Za-z0-9+/=]+)</script>'
 function Connect-AzAccount { [CmdletBinding()] param([switch]$Identity) $state.Auth++ }
 function Get-MgContext {
+  if ($Scenario -ceq "Profile") { return [pscustomobject]@{ TenantId = "11111111-1111-4111-8111-111111111111" } }
   if (-not $state.InPackage -and $state.Mode -ceq 'graph-tenant-mismatch') { [pscustomobject]@{ TenantId = $fixtureTenant } }
 }
 function Get-AzContext {
+  if ($Scenario -ceq "Profile") { return [pscustomobject]@{ Tenant = @{ Id = "11111111-1111-4111-8111-111111111111" } } }
   if ($state.Mode -ceq 'azure-tenant-mismatch') { [pscustomobject]@{ Tenant = @{ Id = $fixtureTenant } } }
 }
 function Connect-MgGraph { [CmdletBinding()] param([switch]$Identity,[switch]$NoWelcome) $state.Auth++ }
@@ -192,6 +155,67 @@ function Invoke-WebRequest {
   } else { [IO.File]::WriteAllBytes($OutFile, $bytes) }
 }
 
+function Assert-Rejected {
+  param([string]$Mode,[string]$Expected)
+  $state.Mode = $Mode
+  $state.Uploads.Clear()
+  $state.PublishedHashes.Clear()
+  try {
+    $null = & $runner -EnableMaester300Evidence
+    throw "Expected $Mode to fail."
+  }
+  catch {
+    if ($_.Exception.Message -cnotlike $Expected) { throw }
+  }
+  if ($state.Uploads.Count) { throw "${Mode} reached publication." }
+  Write-Output "Rejected $Mode before publication ($Expected)."
+}
+
+if ($Scenario -ceq 'Profile') {
+  . "$PSScriptRoot/Invoke-Maester300ProfileFixture.ps1"
+  if ($transport.Count) { throw "Unexpected Maester transport: $($transport -join ', ')" }
+  return
+}
+
+$tests = "$Root/controls-$Scenario"
+$null = New-Item -ItemType Directory -Path "$tests/Custom"
+@'
+function Test-EvidenceNativePass {
+  [MaesterTest(Id = 'GATE.1001', Title = 'Native pass', Service = 'None')]
+  [CmdletBinding()]
+  param()
+  return $true
+}
+'@ | Set-Content -LiteralPath "$tests/Test.GATE.1001.ps1"
+@'
+function Test-EvidenceNativeError {
+  [MaesterTest(Id = 'GATE.1002', Title = 'Native exception', Service = 'None')]
+  [CmdletBinding()]
+  param()
+  throw [IO.IOException]::new('Synthetic execution error.')
+}
+'@ | Set-Content -LiteralPath "$tests/Test.GATE.1002.ps1"
+@'
+function Test-EvidenceInvestigate {
+  [MaesterTest(Id = 'GATE.1006', Title = 'Investigation', Service = 'None')]
+  [CmdletBinding()]
+  param()
+  Add-MtTestResultDetail -Result 'Synthetic observation.' -Investigate
+  return $true
+}
+'@ | Set-Content -LiteralPath "$tests/Test.GATE.1006.ps1"
+foreach ($id in 'GATE.1001','GATE.1002','GATE.1006') { 'Offline evidence control' | Set-Content -LiteralPath "$tests/Test.$id.md" }
+@'
+Describe 'Compatibility' {
+  It 'GATE.1003: Pester pass' {
+    if ($env:MAESTER_EVIDENCE_FIXTURE_SLOW -eq '1') { Start-Sleep -Milliseconds 500 }
+    42 | Should -Be 42
+  }
+  It 'GATE.1004: Pester policy finding' { 42 | Should -Be 7 }
+  It 'GATE.1005: Pester skip' -Skip {}
+}
+'@ | Set-Content -LiteralPath "$tests/Custom/Compatibility.Tests.ps1"
+
 function Edit-FixtureReportField {
   param([string]$Json, [string]$Name, [string]$OldValue, [string]$NewValue)
 
@@ -218,13 +242,21 @@ function Edit-FixtureHtmlField {
   finally { $buffer.Dispose() }
 }
 
-function Invoke-Maester {
+# Only these malformed-evidence probes use GATE cases instead of the profile.
+Set-Alias Invoke-Maester300WithPlan Invoke-MalformedProbe -Scope Global
+function Invoke-MalformedProbe {
+  [CmdletBinding()]
+  param($Parameters,[ref]$NativePlan)
+  Invoke-MalformedMaester @Parameters
+}
+
+function Invoke-MalformedMaester {
   [CmdletBinding()]
   param($Path,$OutputFolder,$OutputFolderFileName,$PesterConfiguration,$Config,$ExcludeTestId,
     [switch]$NonInteractive,[switch]$PassThru,[switch]$DisableTelemetry,[switch]$SkipVersionCheck,
     [switch]$SkipPack,[switch]$SkipGraphConnect)
-  if (-not $SkipPack -or -not $SkipGraphConnect -or $ExcludeTestId.Count -ne 1 -or $ExcludeTestId[0] -cne 'MT.1060' -or
-      @(Get-ChildItem -LiteralPath $Path -Force).Count) { throw 'Unexpected candidate invocation.' }
+  if (-not $SkipPack -or -not $SkipGraphConnect -or 'MT.1060' -cnotin $ExcludeTestId -or
+      -not (Test-Path -LiteralPath "$Path/Custom/Pilot.Tests.ps1")) { throw 'Unexpected candidate invocation.' }
   if ((Get-Module Maester).Path -cne "$Root/modules/Maester/3.0.0/Maester.psm1") { throw 'Wrong Maester module.' }
   if (Microsoft.Graph.Authentication\Get-MgContext) { throw 'Offline qualification requires an empty Graph context.' }
   if ((Get-Module Pester).Path -cne "$Root/modules/Pester/6.2.0/Pester.psm1") { throw 'Wrong Pester module.' }
@@ -232,7 +264,6 @@ function Invoke-Maester {
   $parameters = @{} + $PSBoundParameters
   $parameters.Path = $tests
   $parameters.ExcludeTestId = @('GATE.1002')
-  if ($state.Mode -eq 'clean') { $parameters.ExcludeTestId += 'GATE.1004','GATE.1006' }
   if ($state.Mode -eq 'native-error') { $parameters.ExcludeTestId = @() }
   if ($state.Mode -eq 'no-executed') { $parameters.ExcludeTestId += 'GATE.1001','GATE.1003','GATE.1004','GATE.1006' }
   Protect-MaesterTransport
@@ -245,38 +276,6 @@ function Invoke-Maester {
   $jsonPath = Join-Path $OutputFolder 'assessment.json'
   $htmlPath = Join-Path $OutputFolder 'assessment.html'
   $pesterWitnessPath = $PesterConfiguration.TestResult.OutputPath.Value
-
-  # The exact locked engine produces the Pester witness. Synthetic native rows
-  # stand in for provider-derived controls and carry the locked catalog identities.
-  if ($state.Mode -cin @('policy','clean','rewrite-after-validation','coverage-core-skipped','coverage-provenance','coverage-workload-missing','coverage-exchange-missing','coverage-teams-missing','coverage-workload-valid','tamper-Archive','tamper-Latest','tamper-WebApp')) {
-    $catalog = Get-Content -LiteralPath "$Root/modules/Maester/3.0.0/Maester.TestCatalog.json" -Raw | ConvertFrom-Json
-    $controls = @($catalog.Tests | Where-Object Id -CIn @('MT.1068','MT.1069'))
-    $workloads = switch ($state.Mode) {
-      'coverage-workload-valid' { 'Azure'; 'ExchangeOnline'; 'SecurityCompliance'; 'Teams' }
-      'coverage-exchange-missing' { 'ExchangeOnline' }
-    }
-    foreach ($workload in $workloads) {
-      $controls += $catalog.Tests | Where-Object {
-        $_.Format -ceq 'Native' -and -not $_.InstanceSource -and $workload -cin $_.Service
-      } | Select-Object -First 1
-    }
-    foreach ($control in $controls) {
-      $skipped = $state.Mode -ceq 'coverage-core-skipped' -and $control.Id -ceq 'MT.1068'
-      $outcome = if ($skipped) { 'Skipped' }
-      elseif ($state.Mode -ceq 'coverage-workload-valid' -and $control.Id -ceq 'MT.1069') { 'Failed' }
-      else { 'Passed' }
-      $source = if ($state.Mode -ceq 'coverage-provenance') { 'fixture-other' } else { $control.Source }
-      $result.Tests += [pscustomobject]@{
-        Id=$control.Id; Name=$control.Title; Block='Catalog fixture'; Title=$control.Title
-        Format='Native'; Result=$outcome; Source=$source; ScriptBlockFile=$control.File
-        Diagnostics=@(); ErrorRecord=@(); ReasonCode=$(if ($skipped) { 'ServiceNotConnected' }); ReasonDetail=$null
-      }
-      $result.TotalCount++
-      $result.($outcome + 'Count')++
-    }
-    ConvertTo-Json -InputObject $result -Depth 5 -WarningAction SilentlyContinue | Out-File -LiteralPath $jsonPath -Encoding UTF8
-    Maester\Get-MtHtmlReport -MaesterResults $result -RedactUserIdentity None | Out-File -LiteralPath $htmlPath -Encoding UTF8
-  }
 
   switch -Wildcard ($state.Mode) {
     'native-error' {
@@ -440,28 +439,8 @@ function Invoke-Maester {
       $state.Html = Get-Content -LiteralPath $htmlPath -Raw
       $state.PesterWitness = Get-Content -LiteralPath $pesterWitnessPath -Raw
     }
-    'rewrite-after-validation' {
-      $state.OriginalReportPath = $htmlPath
-      $state.OriginalReportBytes = [IO.File]::ReadAllBytes($htmlPath)
-    }
   }
   $result
-}
-
-function Assert-Rejected {
-  param([string]$Mode,[string]$Expected)
-  $state.Mode = $Mode
-  $state.Uploads.Clear()
-  $state.PublishedHashes.Clear()
-  try {
-    $null = & $runner -EnableMaester300Evidence
-    throw "Expected $Mode to fail."
-  }
-  catch {
-    if ($_.Exception.Message -cnotlike $Expected) { throw }
-  }
-  if ($state.Uploads.Count) { throw "${Mode} reached publication." }
-  Write-Output "Rejected $Mode before publication."
 }
 
 if ($Scenario -ceq 'MissingPester') {
@@ -500,112 +479,8 @@ if ($Scenario -ceq 'MissingPester') {
   Assert-Rejected 'missing-storage' 'assessment.v3.reportDestinationInvalid'
   if ($state.Auth) { throw 'Missing candidate destination reached authentication.' }
   $env:STORAGE_ACCOUNT_NAME = 'offline'
-  $state.Mode = 'policy'
-  $state.CandidateStartedAfter = [datetimeoffset]::UtcNow
-  $null = & $runner -EnableMaester300Evidence
-  $receipt = $state.Receipt
-  if ($state.Uploads.Count -ne 4 -or $receipt.Kind -cne 'MaesterContainer300Assessment' -or
-      $receipt.Assessment.PesterEngineSha256 -cnotmatch '^[a-f0-9]{64}$' -or
-      $receipt.Assessment.Counts.PassedCount -ne 4 -or $receipt.Assessment.Counts.FailedCount -ne 1 -or
-      $receipt.Assessment.Counts.InvestigateCount -ne 1 -or $receipt.Assessment.Counts.SkippedCount -ne 1 -or $receipt.Assessment.Counts.NotRunCount -ne 1) {
-    throw 'Expected mixed policy evidence, three reports and one receipt.'
-  }
-  if ($state.PublishedHashes.Count -ne 3 -or @($state.PublishedHashes | Where-Object { $_ -ine $receipt.Assessment.ReportSha256 }).Count) {
-    throw 'Published report bytes differ from the attested HTML.'
-  }
-  $files = [ordered]@{}
-  $downloads = [ordered]@{
-    Archive = "https://offline.blob.core.windows.net/archive/$($receipt.Assessment.ReportReadback.ArchiveBlob)"
-    Latest = 'https://offline.blob.core.windows.net/latest/latest.html'
-    WebApp = 'https://offline.scm.azurewebsites.net/api/vfs/site/wwwroot/index.html'
-  }
-  foreach ($name in $downloads.Keys) {
-    $path = Join-Path $Root "offline-download-$name"
-    Invoke-WebRequest -Method Get -Uri $downloads[$name] -OutFile $path -Headers @{Authorization='Bearer offline'} -MaximumRedirection 0
-    $files[$downloads[$name]] = $path
-  }
-  $expectedSource = Get-MaesterEvidenceSource -ScriptsRoot "$Root/candidate" -LockPath "$Root/candidate/runtime-packages.lock.json"
-  $expectedModules = [ordered]@{}
-  foreach ($name in 'Az.Accounts','Microsoft.Graph.Authentication','Pester','Maester','DnsClient-PS') {
-    $expectedModules[$name] = ($lock.packages | Where-Object name -CEQ $name).version
-  }
-  $expectedRun = $state.CandidateRun
-  $null = Assert-Maester300OfflineReceipt -Json $state.ReceiptJson `
-    -ReceiptUri 'https://offline.blob.core.windows.net/archive/validation-receipts/offline-execution.json' `
-    -ExecutionName 'offline-execution' -RunId $expectedRun -NotBefore $state.CandidateStartedAfter `
-    -ExpectedSource $expectedSource -ExpectedModules $expectedModules -StorageAccount 'offline' -WebApp 'offline' -FilesByUri $files
-  Write-Output 'Independent offline consumer accepted the actual candidate receipt and three exact downloaded files.'
-  Write-Output 'Accepted mixed Native/Pester results with policy and Investigate findings.'
-  $state.Mode = 'clean'
-  $state.Uploads.Clear()
-  $state.PublishedHashes.Clear()
-  $null = & $runner -EnableMaester300Evidence
-  $counts = $state.Receipt.Assessment.Counts
-  if ($state.Uploads.Count -ne 4 -or $counts.PassedCount -ne 4 -or
-      $counts.FailedCount -ne 0 -or $counts.InvestigateCount -ne 0 -or $counts.ErrorCount -ne 0) {
-    throw 'Expected a clean publication with executed passes.'
-  }
-  Write-Output 'Accepted a clean run with four passes and zero Failed, Investigate or Error rows.'
-  $state.Mode = 'rewrite-after-validation'
-  $state.Uploads.Clear()
-  $state.PublishedHashes.Clear()
-  $state.PublishedReports.Clear()
-  $state.Receipt = $null
-  $null = & $runner -EnableMaester300Evidence
-  if ($state.Uploads.Count -ne 4 -or $null -eq $state.Receipt) {
-    throw 'Expected three report publications and a receipt after the original report was rewritten.'
-  }
-  $originalHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($state.OriginalReportBytes)).ToLowerInvariant()
-  if ($state.Receipt.Assessment.ReportSha256 -cne $originalHash -or $state.Receipt.Assessment.PSObject.Properties['ReportBytes']) {
-    throw 'Expected receipt to attest to the original report and omit the report bytes.'
-  }
-  $mismatches = foreach ($destination in 'Archive','Latest','WebApp') {
-    if (-not $state.PublishedReports.ContainsKey($destination) -or
-        [Convert]::ToBase64String($state.PublishedReports[$destination]) -cne [Convert]::ToBase64String($state.OriginalReportBytes)) {
-      $destination
-    }
-  }
-  if ($mismatches) { throw "Published report bytes differ from the original verified HTML at: $($mismatches -join ', ')." }
-  Write-Output 'Published the original verified HTML to archive, latest and Web App after the original file was rewritten.'
-  Assert-Rejected 'coverage-core-skipped' 'assessment.coreCoverageMissing'
-  Assert-Rejected 'coverage-provenance' 'assessment.coverageProvenanceMismatch'
-  $env:INCLUDE_AZURE = 'true'
-  try {
-    Assert-Rejected 'coverage-workload-missing' 'assessment.workloadCoverageMissing:Azure'
-    $env:INCLUDE_AZURE = $null
-    $env:INCLUDE_EXCHANGE = 'true'
-    Assert-Rejected 'coverage-exchange-missing' 'assessment.workloadCoverageMissing:SecurityCompliance'
-    $env:INCLUDE_EXCHANGE = $null
-    $env:INCLUDE_TEAMS = 'true'
-    Assert-Rejected 'coverage-teams-missing' 'assessment.workloadCoverageMissing:Teams'
-    $env:INCLUDE_AZURE = 'true'
-    $env:INCLUDE_EXCHANGE = 'true'
-    $state.Mode = 'coverage-workload-valid'
-    $state.Uploads.Clear()
-    $state.Receipt = $null
-    $null = & $runner -EnableMaester300Evidence
-    $coverage = $state.Receipt.Assessment.Coverage.Workloads
-    foreach ($workload in 'Azure','ExchangeOnline','SecurityCompliance','Teams') {
-      if ($coverage.$workload -lt 1) { throw "Expected an executed fixture control for $workload." }
-    }
-    if ($state.Receipt.Assessment.Coverage.Core.'MT.1068' -cne 'Passed' -or
-        $state.Receipt.Assessment.Coverage.Core.'MT.1069' -cne 'Failed' -or
-        $state.Receipt.Assessment.ReportReadback.WebApp -cne 'offline') { throw 'Expected coverage and readback receipt.' }
-    Write-Output 'Qualified required core, all enabled workload coverage, and digest readback.'
-  } finally {
-    $env:INCLUDE_AZURE = $null
-    $env:INCLUDE_EXCHANGE = $null
-    $env:INCLUDE_TEAMS = $null
-  }
-  foreach ($destination in 'Archive','Latest','WebApp') {
-    $state.Mode = "tamper-${destination}"
-    $state.Uploads.Clear()
-    $state.Receipt = $null
-    try { $null = & $runner -EnableMaester300Evidence; throw 'Accepted different destination bytes.' }
-    catch { if ($_.Exception.Message -cne 'assessment.v3.reportReadbackMismatch') { throw } }
-    if ($null -ne $state.Receipt -or $state.Uploads.Count -ne 3) { throw 'Readback failure emitted a success receipt.' }
-    Write-Output "Rejected changed $destination bytes without a success receipt."
-  }
+  # A fresh real Pester witness without the reviewed native plan cannot publish.
+  Assert-Rejected 'policy' 'assessment.nativePlanMismatch'
   $cases = [ordered]@{
     'matching-native-diagnostic' = 'invalidNativeDiagnostics'
     'matching-pass-with-error' = 'unclassifiedFailure'
@@ -666,11 +541,6 @@ Describe 'Failed discovery' {
 '@ | Set-Content -LiteralPath $brokenSuite
   try { Assert-Rejected 'mixed-discovery' 'assessment.pesterEngineFailure' }
   finally { Remove-Item -LiteralPath $brokenSuite }
-  $state.Mode = 'policy'
-  $state.Uploads.Clear()
-  $null = & $runner -EnableMaester300Evidence
-  if ($state.Uploads.Count -ne 4 -or $state.Receipt.Assessment.PesterEngineSha256 -cnotmatch '^[a-f0-9]{64}$') {
-    throw 'A fresh invocation after failed discovery must accept the genuine policy finding.'
-  }
+  Assert-Rejected 'policy' 'assessment.nativePlanMismatch'
 }
 if ($transport.Count) { throw "Unexpected Maester transport: $($transport -join ', ')" }

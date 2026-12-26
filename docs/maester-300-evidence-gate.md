@@ -20,6 +20,18 @@ output paths. It reconciles all seven counters against the rows. A tenant
 must agree with any recorded Maester tenant context and with the available
 Graph, Azure and explicit `AZURE_TENANT_ID` context.
 
+## Candidate profile pending independent review
+
+The manual pilot writes a single repository-owned Pester case, `CAJ.3001`,
+to `profile/Custom/Pilot.Tests.ps1` in its private directory. The case checks
+the loaded Maester version and the SHA-256 digests of
+`Maester.TestCatalog.json` and `assets/ReportTemplate.html`. The runner and
+gate bind the case file before execution and at validation to SHA-256
+`616EF93E4F5BE810E4734623CAA51EFD1C660AD387F8EF316CE951F6D514D9EF`.
+The gate requires exactly one passing Pester row with the expected ID, name,
+source and file. This check witnesses the local package and Pester engine.
+Only native workload controls contribute to tenant coverage.
+
 The gate requires a fresh raw NUnit3 file written by Pester in the private
 invocation directory. It checks the invocation timestamps, rejects failed
 suites and reconciles each executed Pester case by assembly path, expanded
@@ -27,6 +39,27 @@ name and disposition. It records the witness SHA-256 before creating the
 combined JUnit export. Runs with only native, skipped or excluded cases
 cannot satisfy this mixed-profile gate. Native-only completeness requires
 separate qualification.
+
+The pinned catalog has 914 native controls. Graph is always in scope.
+Azure, Teams and Exchange follow the existing flags. Exchange enables both
+Exchange Online and Security & Compliance. A control needs every declared
+service enabled, even when storage has already established Azure context.
+The caller excludes controls with disabled or unsupported dependencies and
+controls without a declared service, including drift, through `ExcludeTestId`.
+It leaves `TestId` unset to preserve Preview and LongRunning defaults.
+
+Following [Azure DevOps #65](https://github.com/nathanmcnulty/azd-maester-azuredevops/tree/eabe204993a57b65f1fd0c222ca6853764681a5a),
+the runner observes the pinned native planner and family expansion within
+the invocation. It retains a transient record of the run ID, decisions,
+provenance and expanded IDs. It checks every catalog decision and consumes
+every returned native row exactly once. Only the expected exclusions and
+defaults may be `NotRun`. An empty family needs an observed `NoInstances`
+marker. All other selected controls and children must pass or fail as policy
+evaluations. Incomplete discovery, missing licenses, configuration skips,
+service failures and unexpected membership block the success receipt.
+Changes to the engine internals or the profile require fresh qualification.
+
+## Report integrity
 
 The gate compares the JSON and HTML bytes against the pinned 3.0.0 exports
 of that same result. The unredacted single-tenant report uses a
@@ -61,9 +94,15 @@ pwsh -NoProfile -NonInteractive -File tests/Invoke-Maester300EvidenceQualificati
 ```
 
 The fixture runs the verified PowerShell 7.6.6 binary and the Maester 3.0.0
-package with controlled native and Pester cases. It intercepts authentication
-and publication, checks the runner's approved invocation inputs and exercises
-the same gate and publication boundary used by the candidate. It checks
+package. The profile fixture uses the caller's actual path, exclusions, native
+planner, expansions, Pester and report writers. It supplies local contexts,
+synthetic licenses and Graph responses, and replaces unrelated control
+bodies with passing functions in memory. MT.1068, MT.1069, MT.1070 and
+the MT.1024 and MT.1059 families use locked implementations. All provider
+and publication boundaries are simulated. Only malformed-evidence probes
+use a separate suite with built-ins disabled. The profile fixture regenerates
+matching typed, JSON and HTML results for membership mutations while keeping
+the raw witness intact. It checks
 both a mixed run and a clean run with executed passes. Stale and altered
 artifacts, including an earlier duplicate data element and JUnit with
 matching case names and counts, must produce zero uploads. For the mixed

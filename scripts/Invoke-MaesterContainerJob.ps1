@@ -924,8 +924,30 @@ elseif (-not $EnableApprovedDrift -and -not $EnableCustomTests) {
 $approvedDriftRun = $null
 try {
 if ($EnableMaester300Evidence) {
-  $testsPath = Join-Path $tempRoot 'no-custom-tests'
-  $null = New-Item -ItemType Directory -Path $testsPath -ErrorAction Stop
+  $enabledWorkloads = @(
+    if ($includeAzure) { 'Azure' }
+    if ($includeExchange) { 'ExchangeOnline'; 'SecurityCompliance' }
+    if ($includeTeams) { 'Teams' }
+  )
+  $profile = Get-Maester300Profile -EnabledWorkloads $enabledWorkloads
+  # Fixed repository control, independent of user-supplied custom suites.
+  $testsPath = Join-Path $tempRoot 'profile'
+  $custom = New-Item -ItemType Directory -Path (Join-Path $testsPath 'Custom') -Force -ErrorAction Stop
+  $case = @'
+Describe 'Container Apps Job pilot' {
+  It 'CAJ.3001: Pinned catalog and report template match Maester 3.0.0' {
+    $modules = @(Get-Module Maester)
+    $modules.Count | Should -Be 1
+    $modules[0].Version | Should -Be ([version]'3.0.0')
+    (Get-FileHash -LiteralPath (Join-Path $modules[0].ModuleBase 'Maester.TestCatalog.json') -Algorithm SHA256).Hash |
+      Should -BeExactly 'DC4546EECD832CA249893D7FF64211AA89FFCF7DB6FEF7194CB0300964AAED0A'
+    (Get-FileHash -LiteralPath (Join-Path $modules[0].ModuleBase 'assets/ReportTemplate.html') -Algorithm SHA256).Hash |
+      Should -BeExactly '7ADAC152B617DEDE727DD268D45A887F13AAA21E410911FEBE2F09C109B05F22'
+  }
+}
+'@
+  $casePath = Join-Path $custom.FullName 'Pilot.Tests.ps1'
+  [IO.File]::WriteAllText($casePath, $case.Replace("`r`n", "`n"))
 }
 else {
   $maesterModule = if ($EnableCustomTests) { Get-Module -Name Maester } else { Get-Module -Name Maester -ListAvailable }
@@ -1049,7 +1071,7 @@ try {
       $maesterInvokeParameters.Config = @{ Metadata = @{ RunId = $candidateRunId } }
       $maesterInvokeParameters.SkipPack = $true
       $maesterInvokeParameters.SkipGraphConnect = $true
-      $maesterInvokeParameters.ExcludeTestId = @('MT.1060')
+      $maesterInvokeParameters.ExcludeTestId = @($profile.Excluded | Sort-Object)
       $pesterWitnessPath = Join-Path $tempRoot 'pester-engine.nunit3.xml'
       if (Test-Path -LiteralPath $pesterWitnessPath) { throw 'assessment.v3.engineWitnessAlreadyExists' }
       # Maester 3.0.0 replaces JUnit XML with its converted rows. NUnit3
@@ -1057,7 +1079,8 @@ try {
       $pesterConfig.TestResult.OutputFormat = 'NUnit3'
       $pesterConfig.TestResult.OutputPath = $pesterWitnessPath
       $pesterInvocationStartedAt = [datetimeoffset]::UtcNow
-      $maesterOutput = @(Invoke-Maester @maesterInvokeParameters 2>&1)
+      $nativePlan = $null
+      $maesterOutput = @(Invoke-Maester300WithPlan -Parameters $maesterInvokeParameters -NativePlan ([ref]$nativePlan) 2>&1)
     }
     elseif ($EnableCustomTests) {
       Assert-MaesterCustomComposite -TestsPath $testsPath -ExpectedInventory $customInventory -ErrorAction Stop
@@ -1105,14 +1128,9 @@ if ($EnableApprovedDrift) {
 }
 elseif ($EnableMaester300Evidence) {
   $verifiedReportBytes = $null
-  $enabledWorkloads = @(
-    if ($includeAzure) { 'Azure' }
-    if ($includeExchange) { 'ExchangeOnline'; 'SecurityCompliance' }
-    if ($includeTeams) { 'Teams' }
-  )
   $assessmentEvidence = Get-Maester300AssessmentEvidence -Output $maesterOutput -RunId $candidateRunId `
     -OutputDirectory $tempRoot -JunitPath $junitPath -PesterWitnessPath $pesterWitnessPath -PesterInvocationStartedAt $pesterInvocationStartedAt -ExpectedTenantIds $candidateTenantIds `
-    -EnabledWorkloads $enabledWorkloads -VerifiedReportBytes ([ref]$verifiedReportBytes) -ErrorAction Stop
+    -EnabledWorkloads $enabledWorkloads -NativePlan $nativePlan -VerifiedReportBytes ([ref]$verifiedReportBytes) -ErrorAction Stop
 }
 else {
   $outputHtmlPath = Join-Path $tempRoot 'assessment.html'
