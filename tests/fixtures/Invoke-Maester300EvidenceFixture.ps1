@@ -1,10 +1,13 @@
 [CmdletBinding()]
 param(
   [Parameter(Mandatory)][string]$Root,
-  [Parameter(Mandatory)][ValidateSet('WithPester','Profile','MissingPester')][string]$Scenario
+  [Parameter(Mandatory)][ValidateSet('WithPester','Profile','MissingPester')][string]$Scenario,
+  [switch]$GraphProfileOnly,
+  [switch]$SimulateConnectedAD
 )
 
 $ErrorActionPreference = 'Stop'
+if (($GraphProfileOnly -or $SimulateConnectedAD) -and $Scenario -cne 'Profile') { throw 'Profile scenario required.' }
 $PSModuleAutoloadingPreference = 'None'
 Import-Module "$PSHOME/Modules/Microsoft.PowerShell.Management/Microsoft.PowerShell.Management.psd1"
 Import-Module "$PSHOME/Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1"
@@ -17,6 +20,7 @@ if ([Environment]::ProcessPath -cne "$Root/engine/pwsh" -or $PSVersionTable.PSVe
 # overrides in place when the runner requests the same exact imports.
 $lock = Get-Content -LiteralPath "$Root/candidate/runtime-packages.lock.json" -Raw | ConvertFrom-Json
 foreach ($name in 'Az.Accounts','Microsoft.Graph.Authentication','Pester','Maester','DnsClient-PS','ExchangeOnlineManagement','MicrosoftTeams') {
+  if ($GraphProfileOnly -and $name -cin 'ExchangeOnlineManagement','MicrosoftTeams') { continue }
   if ($name -ceq 'Pester' -and $Scenario -ceq 'MissingPester') { continue }
   $version = ($lock.packages | Where-Object name -CEQ $name).version
   Import-Module "$Root/modules/$name/$version/$name.psd1"

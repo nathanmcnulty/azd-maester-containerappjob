@@ -109,6 +109,8 @@ function New-TestObservation($Plan) {
     Block='synthetic'; Format='Pester'; Result='Passed'; Source='Custom'; ScriptBlockFile="$Workspace/profile/Custom/Pilot.Tests.ps1"
     ParentId=$null; InstanceId=$null; ReasonCode=$null; ReasonDetail=$null; ErrorRecord=@(); Diagnostics=@()
   }
+  $services = [ordered]@{ Graph=$true; ActiveDirectory=$false }
+  foreach ($service in $Plan.EnabledWorkloads) { $services[$service]=$true }
   $observation = @{
     ScopeSha256=$Plan.ScopeSha256; PacketSha256=$Plan.PacketSha256; Capture=$capture; JsonBytes=$null
     PassThru=[pscustomobject]@{
@@ -117,6 +119,15 @@ function New-TestObservation($Plan) {
         DryRun=$false; BuiltIn='All'; UnknownIds=@(); Superseded=@()
         IncludeTag=@(); ExcludeTag=@('Preview','LongRunning','AD')
       }
+      TenantContext=[pscustomobject]@{ TenantId=$Plan.Scope.tenantId; Services=[pscustomobject]$services }
+      PesterConfig=[pscustomobject]@{ Filter=[pscustomobject]@{
+        Tag=@(); ExcludeTag=@('Preview','LongRunning','AD'); Line=@(); ExcludeLine=@(); FullName=@()
+      } }
+      MaesterConfig=[pscustomobject]@{ Selection=[pscustomobject]@{
+        BuiltIn='All'; DefaultAction='Run'; IncludePreview=$false; IncludeLongRunning=$false
+        Tag=@(); ExcludeTag=@(); TestId=@(); ExcludeTestId=@(); Product=@(); ExcludeProduct=@()
+        Feature=@(); Area=@(); Severity=@(); Suite=@(); Pack=@()
+      } }
       RunMetadata=[pscustomobject]@{ RunId=$Plan.Scope.runId }
       TenantId=$Plan.Scope.tenantId; ExecutedAt=[datetime]'2026-01-01T00:00:00Z'
       OutputFiles=[pscustomobject]@{ OutputFolder=$Workspace }; Tests=$rows
@@ -244,6 +255,7 @@ Test-Packet 'wrong packet scope' { param($p) $p.scope.tenantId=$changes.TenantId
 Test-Packet 'wrong packet mask' { param($p) $p.scope.workloadMask='0' } 'review.scope/workloadMask'
 Test-Packet 'wrong packet package' { param($p) $p.scope.packageSha256='a'*64 } 'review.scope/packageSha256'
 Test-Packet 'wrong source revision' { param($p) $p.scope.revision='b'*40 } 'review.scope/revision'
+Test-Packet 'wrong gate' { param($p) $p.scope.gateSha256='a'*64 } 'review.scope/gateSha256'
 Test-Packet 'wrong profile' { param($p) $p.scope.profileSha256='a'*64 } 'review.scope/profileSha256'
 Test-Packet 'unknown field' { param($p) $p.trusted=$true } 'review.fields'
 Test-Packet 'approval as array' { param($p) $p.decisions[0].state=@('Approved') } 'review.scalar'
@@ -300,12 +312,18 @@ Set-TestPin $base $packet
 
 # Use the public entry point for the conditional skip and all positive cases.
 $gate = Import-Module "$PSScriptRoot/../../scripts/Maester.AssessmentEvidence.psm1" -PassThru
-Assert-Blocked 'unchanged runtime rejects proposal' {
+Assert-Blocked 'runtime rejects proposed ID exclusions' {
   & $gate {
     param($o,$p,$folder)
-    Get-Maester300Coverage $o.PassThru.Tests $p.EnabledWorkloads $o.Capture $p.Scope.runId $folder
+    $capture = $o.Capture.Clone()
+    $capture.RequestedIds = $capture.Excluded
+    $capture.Defaults = @{
+      Connected=$false; Tags=@('Preview','LongRunning','AD'); Automatic=@('Preview','LongRunning','AD')
+      ExcludedIds=$capture.Excluded
+    }
+    Get-Maester300Coverage $o.PassThru.Tests $p.EnabledWorkloads $capture $p.Scope.runId $folder
   } $obs $plan $Workspace
-} 'assessment.nativeControlNotRunnable'
+} 'assessment.nativePlanMismatch'
 
 function Get-Row($Sample,$Id) {
   $match = $Sample.PassThru.Tests.Where({ $_.Id -ceq $Id })
@@ -343,8 +361,9 @@ Test-Drift 'typed projection drift' { param($o) $o.PassThru.FailedCount=0 } 'rev
 Test-Drift 'wrong tenant' { param($o) $o.PassThru.TenantId=$changes.TenantId } 'assessment.v3.tenantMismatch'
 Test-Drift 'wrong run' { param($o) $o.PassThru.RunMetadata.RunId=$changes.RunId } 'assessment.v3.invalidMetadata'
 Test-Drift 'dry run' { param($o) $o.PassThru.Selection.DryRun=$true } 'assessment.v3.invalidMetadata'
-Test-Drift 'additional filter' { param($o) $o.PassThru.Selection.IncludeTag=@('Azure') } 'review.filters'
-Test-Drift 'lost defaults' { param($o) $o.PassThru.Selection.ExcludeTag=@() } 'review.filters'
+Test-Drift 'additional filter' { param($o) $o.PassThru.Selection.IncludeTag=@('Azure') } 'assessment.v3.selection'
+Test-Drift 'unapproved AD context' { param($o) $o.PassThru.TenantContext.Services.ActiveDirectory=$true } 'assessment.v3.selection'
+Test-Drift 'lost defaults' { param($o) $o.PassThru.Selection.ExcludeTag=@() } 'assessment.v3.defaultTags'
 Test-Drift 'hidden failure' { param($o) $o.PassThru.Result='Passed' } 'review.result'
 Test-Drift 'three Investigate rows' {
   param($o)

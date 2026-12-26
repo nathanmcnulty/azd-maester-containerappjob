@@ -349,8 +349,53 @@ function Read-Maester300OfflineReport {
   ConvertFrom-Json -InputObject $json -DateKind Utc -ErrorAction Stop
 }
 
+# AD is an automatic filter only in a disconnected session. Neither shape
+# authorizes another native omission. The 914 decisions are checked separately.
+function Assert-Maester300DefaultTags {
+  param($Tags, $Connected)
+  $expected = @('Preview','LongRunning')
+  if (-not $Connected) { $expected += 'AD' }
+  if ($Connected -isnot [bool] -or $Tags -isnot [array] -or $Tags.Rank -ne 1 -or
+      $Tags.Length -ne $expected.Length) { throw 'assessment.v3.defaultTags' }
+  for ($i = 0; $i -lt $expected.Length; $i++) {
+    if (-not [object]::Equals($Tags[$i], $expected[$i])) { throw 'assessment.v3.defaultTags' }
+  }
+}
+
+function Assert-Maester300Selection {
+  param($Report, $Connected, [string[]]$Workloads)
+  $services = $Report.TenantContext.Services
+  $filter = $Report.PesterConfig.Filter
+  $config = $Report.MaesterConfig.Selection
+  $selection = $Report.Selection
+  foreach ($record in $Report.TenantContext,$services,$filter,$config) {
+    if ($null -eq $record -or $record.GetType() -ne [System.Management.Automation.PSCustomObject]) { throw 'assessment.v3.selection' }
+  }
+  if (-not [object]::Equals($services.ActiveDirectory, $Connected) -or
+      -not [object]::Equals($selection.BuiltIn, 'All') -or -not [object]::Equals($config.BuiltIn, 'All') -or
+      -not [object]::Equals($config.DefaultAction, 'Run') -or
+      -not [object]::Equals($config.IncludePreview, $false) -or
+      -not [object]::Equals($config.IncludeLongRunning, $false)) { throw 'assessment.v3.selection' }
+  foreach ($service in @('Graph') + $Workloads) {
+    if (-not [object]::Equals($services.$service, $true)) { throw 'assessment.v3.selection' }
+  }
+  Assert-Maester300DefaultTags $selection.ExcludeTag $Connected
+  Assert-Maester300DefaultTags $filter.ExcludeTag $Connected
+  foreach ($field in 'IncludeTag','UnknownIds','Superseded') {
+    if ($selection.$field -isnot [array] -or $selection.$field.Length) { throw 'assessment.v3.selection' }
+  }
+  foreach ($field in 'Tag','Line','ExcludeLine','FullName') {
+    if ($filter.$field -isnot [array] -or $filter.$field.Length) { throw 'assessment.v3.selection' }
+  }
+  # The CAJ caller passes ID exclusions on the command line. The underlying
+  # config has no selectors. Never interpret an embedded override as a default.
+  foreach ($field in 'Tag','ExcludeTag','TestId','ExcludeTestId','Product','ExcludeProduct','Feature','Area','Severity','Suite','Pack') {
+    if ($config.$field -isnot [array] -or $config.$field.Length) { throw 'assessment.v3.selection' }
+  }
+}
+
 function Assert-Maester300ReportSummary {
-  param([byte[]]$Bytes, $Assessment, [string[]]$Workloads, $Runtime, $Started, $Completed)
+  param([byte[]]$Bytes, $Assessment, [string[]]$Workloads, $Runtime, $Started, $Completed, [bool]$ExpectedActiveDirectoryConnected = $false)
   $pins = Get-Maester300OfflinePins
   $report = Read-Maester300OfflineReport $Bytes $pins.Template
   $counts = Get-Maester300ResultCounts -Result $report -RunId $Assessment.RunId
@@ -363,10 +408,6 @@ function Assert-Maester300ReportSummary {
       [datetimeoffset]$report.ExecutedAt -lt $Started -or [datetimeoffset]$report.ExecutedAt -gt $Completed -or
       -not $equals.Equals($report.PowerShellInfo.Version, $Runtime.PowerShell) -or
       -not $equals.Equals($report.PowerShellInfo.Edition, $Runtime.Edition) -or
-      -not $equals.Equals($report.Selection.BuiltIn, 'All') -or
-      $report.Selection.ExcludeTag -isnot [array] -or $report.Selection.ExcludeTag.Length -ne 2 -or
-      -not $equals.Equals($report.Selection.ExcludeTag[0], 'Preview') -or
-      -not $equals.Equals($report.Selection.ExcludeTag[1], 'LongRunning') -or
       $report.PSObject.Properties['Tenants'] -or $report.PSObject.Properties['Attachments']) { throw 'report' }
 
   $folder = $report.OutputFiles.OutputFolder
@@ -382,9 +423,7 @@ function Assert-Maester300ReportSummary {
     $loaded = @($report.LoadedModules | Where-Object Name -EQ $name)
     if ($loaded.Count -ne 1 -or -not $equals.Equals($loaded[0].Version, $Runtime.Modules[$name])) { throw 'modules' }
   }
-  foreach ($field in 'IncludeTag','UnknownIds','Superseded') {
-    if ($report.Selection.$field -isnot [array] -or $report.Selection.$field.Length) { throw 'selection' }
-  }
+  Assert-Maester300Selection $report $ExpectedActiveDirectoryConnected $Workloads
   $pilot = "$folder/profile/Custom/Pilot.Tests.ps1"
   $paths = $report.PesterConfig.Run.Path
   $witness = $report.PesterConfig.TestResult
@@ -468,6 +507,7 @@ function Assert-Maester300OfflineReceipt {
     [Parameter(Mandatory)][ValidatePattern('\A[a-z0-9]{3,24}\z')][string]$StorageAccount,
     [ValidatePattern('\A[a-z0-9][a-z0-9-]{0,58}[a-z0-9]\z')][string]$WebApp,
     [ValidateSet('Azure','ExchangeOnline','SecurityCompliance','Teams',IgnoreCase=$false)][string[]]$ExpectedWorkloads = @(),
+    [switch]$ExpectedActiveDirectoryConnected,
     [Parameter(Mandatory)][Collections.IDictionary]$FilesByUri
   )
   $ErrorActionPreference = 'Stop'
@@ -555,7 +595,7 @@ function Assert-Maester300OfflineReceipt {
       if ($digest -cne $a.ReportSha256) { throw 'report' }
     }
     Assert-Maester300ReportSummary -Bytes $latestBytes -Assessment $a -Workloads $ExpectedWorkloads `
-      -Runtime $r.Runtime -Started $started -Completed $completed
+      -Runtime $r.Runtime -Started $started -Completed $completed -ExpectedActiveDirectoryConnected $ExpectedActiveDirectoryConnected.IsPresent
     return $r
   } catch { throw 'validation.candidateReceiptInvalidOrMismatched' }
 }
@@ -841,6 +881,7 @@ function Invoke-Maester300WithPlan {
   $NativePlan.Value = $null
   Assert-Maester300PilotFile (Join-Path $Parameters.Path 'Custom/Pilot.Tests.ps1')
   $capture = @{
+    RequestedIds = $Parameters.ExcludeTestId.Clone()
     RunId = $Parameters.Config.Metadata.RunId
     Controls = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
     Families = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
@@ -848,6 +889,20 @@ function Invoke-Maester300WithPlan {
   $module = Get-Module Maester
   $output = @(& $module {
     param($capture, $options)
+    $resolvePlan = (Get-Command Resolve-MtNativePlan -CommandType Function).ScriptBlock
+    function Resolve-MtNativePlan {
+      param($Test,$Selection,$RunConfig,$TenantContext,$IncludeTag,$ExcludeTag,$AutoExcludedTag,[switch]$DryRun)
+      if ($capture.ContainsKey('Defaults') -or $DryRun -or $IncludeTag.Count -or $Selection.ExcludeTag.Count) {
+        throw 'assessment.nativePlanMismatch'
+      }
+      $capture.Defaults = @{
+        Connected = $TenantContext.Services.ActiveDirectory
+        Tags = $ExcludeTag.Clone()
+        Automatic = $AutoExcludedTag.Clone()
+        ExcludedIds = $Selection.ExcludeTestId.Clone()
+      }
+      & $resolvePlan @PSBoundParameters
+    }
     $invokePlan = (Get-Command Invoke-MtNativePlan -CommandType Function).ScriptBlock
     $expandFamily = (Get-Command Expand-MtTestFamily -CommandType Function).ScriptBlock
     function Invoke-MtNativePlan {
@@ -888,6 +943,15 @@ function Get-Maester300Coverage {
   $profile = Get-Maester300Profile -EnabledWorkloads $EnabledWorkloads
   if (-not $NativePlan -or -not $equals.Equals($RunId, $NativePlan.RunId) -or
       $NativePlan.Controls.Count -ne $profile.Tests.Count) { throw 'assessment.nativePlanMismatch' }
+  # Require both the original ID list (before engine deduplication) and
+  # the resolved list to equal the host's exact set for this workload.
+  $defaults = $NativePlan.Defaults
+  foreach ($ids in $NativePlan.RequestedIds,$defaults.ExcludedIds) {
+    if ($ids -isnot [array] -or $ids.Length -ne $profile.Excluded.Count -or
+        -not $profile.Excluded.SetEquals([string[]]$ids)) { throw 'assessment.nativePlanMismatch' }
+  }
+  Assert-Maester300DefaultTags $defaults.Tags $defaults.Connected
+  Assert-Maester300DefaultTags $defaults.Automatic $defaults.Connected
   $file = Join-Path $OutputDirectory 'profile/Custom/Pilot.Tests.ps1'
   Assert-Maester300PilotRow -Rows $Rows -File $file
   Assert-Maester300PilotFile $file
@@ -1050,6 +1114,8 @@ function Get-Maester300AssessmentEvidence {
   $junitHash = (Get-FileHash -LiteralPath $JunitPath).Hash.ToLowerInvariant()
 
   $coverage = Get-Maester300Coverage -Rows $result.Tests -EnabledWorkloads $EnabledWorkloads -NativePlan $NativePlan -RunId $RunId -OutputDirectory $OutputDirectory
+
+  Assert-Maester300Selection $result $NativePlan.Defaults.Connected $EnabledWorkloads
 
   # Return the snapshot separately so the evidence object can be serialized safely.
   if ($null -ne $VerifiedReportBytes) { $VerifiedReportBytes.Value = $htmlBytes }

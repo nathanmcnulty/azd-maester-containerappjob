@@ -144,6 +144,30 @@ reconciles the overall result, the passing CAJ.3001 row, each core result
 and every enabled workload tally. Error and Investigate rows cannot satisfy
 this profile. The total varies with family expansion.
 
+### Automatic exclusions and connection state
+
+For a normal isolated job the reader expects disconnected Active Directory
+(AD). The locked engine then emits exactly `Preview`, `LongRunning`, `AD` in
+that order. Use `-ExpectedActiveDirectoryConnected` only for a separately
+established connected context, which emits exactly `Preview`, `LongRunning`.
+Never select the expectation by inspecting the received report. This switch
+only checks an offline claim. It cannot connect AD or enable any AD test.
+
+The boolean `TenantContext.Services.ActiveDirectory`, reported selection and
+Pester exclusions must agree with that expectation. Graph and each enabled
+service must appear connected. Other connected services do not expand scope.
+The base Maester config has no explicit selectors, and the pilot has no other
+Pester filters. At execution the observer also checks the planner's automatic
+and effective exclusion lists and connection state. Both the caller's original
+ID list and the resolved list must match the exact workload exclusions before
+accepting any native results.
+
+AD tests remain excluded by ID in **both** contexts. An AD tag never excuses a
+missing control or changes the expected reason. The offline reader still
+requires the same pinned inventory. Rehashing altered HTML and all downloaded
+copies cannot legitimize reduced membership. The connection fields are claims
+and cannot independently prove the actual session state.
+
 For each of the eight flag combinations the locked qualification derives a
 SHA-256 digest from the 914 catalog entries. Each entry is a compact JSON
 array of ID, source, script file, lifecycle, family flag, disposition and

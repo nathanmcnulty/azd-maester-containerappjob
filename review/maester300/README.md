@@ -1,9 +1,10 @@
 # Container Apps Job applicability review for #95
 
 **Pending owner decisions. Offline review only.** This tool models a possible
-change to the 3.0.0 plan at `a6c5cc6a0bb4238638069c30e4b5d3ad86be2638`.
+change to the 3.0.0 plan based on `eab7d8d17ef00c4bdd332b77725393e66f0f903a`
+with the local reader revision bound separately by its exact gate digest.
 The deployment default remains 2.3.0. Neither the launcher nor production packaging
-includes this tool. The unchanged 3.0.0 gate rejects the three runtime skips and
+includes this tool. The 3.0.0 gate rejects the three runtime skips and
 also rejects the proposed additional exclusions. No result authorizes a receipt,
 deployment, grant, publication, promotion or coverage claim.
 
@@ -50,7 +51,7 @@ be converted to dispositions.
    There is no parameter or environment variable to supply trusted pins.
 2. Scope is compact PowerShell JSON in the exact order returned by
    `New-CajScope`, UTF-8 without BOM or newline. All fields are strings.
-   The fields are `host`, `revision`, `tenantId`, `jobResourceId`,
+   The fields are `host`, `revision`, `gateSha256`, `tenantId`, `jobResourceId`,
    `deploymentSha256`, `runtimeSha256`, `executionName`, `runId`,
    `workloadMask`, `profileSha256`, `packageSha256` and `catalogSha256`.
    Use lowercase nonzero GUIDs and the full subscription, resource group and
@@ -82,7 +83,10 @@ be converted to dispositions.
    `ScopeSha256`, `PacketSha256`, `Capture` (RunId, Excluded, Controls, Families),
    `PassThru` and `JsonBytes`. Compare the exact ID set, planner fields,
    complete family expansions, row membership, provenance, outcomes, tenant,
-   filters, counters, run and exact depth-5 PowerShell JSON plus LF. Only an
+   filters, counters, run and exact depth-5 PowerShell JSON plus LF.
+   This proposal always models disconnected AD. Both the Pester filter and
+   selection must declare Preview, LongRunning and AD in order, with a false
+   AD service flag and matching workload prerequisites. Only an
    observed complete empty family may use Skipped/NoInstances. Preserve native
    policy failures independently of manual findings. The pilot row must match
    CAJ.3001 and its pinned file. Every result has `CoverageClaim=false`.

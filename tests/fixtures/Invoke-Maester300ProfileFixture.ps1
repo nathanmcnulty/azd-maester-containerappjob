@@ -1,6 +1,7 @@
 # Run the caller's own profile against the real planner, expansion and Pester.
 # Keep transport synthetic, including the Azure session required for storage.
 Protect-MaesterTransport
+$state.ConnectedAD = $SimulateConnectedAD.IsPresent
 & (Get-Module Maester) {
   param($State)
   $script:Offline = $State
@@ -23,9 +24,14 @@ Protect-MaesterTransport
     $item
   }
 
+  $script:OriginalConnection = (Get-Command Test-MtConnection).ScriptBlock
   function script:Test-MtConnection {
     [CmdletBinding()]
     param([string[]]$Service)
+    if ('ActiveDirectory' -cin $Service -and -not $script:Offline.ConnectedAD) {
+      # The locked AD probe only reads local session state.
+      return (& $script:OriginalConnection -Service ActiveDirectory)
+    }
     $true
   }
 
@@ -91,6 +97,35 @@ function Invoke-ProfileProbe {
   $htmlPath = Join-Path $Parameters.OutputFolder 'assessment.html'
   $child = $result.Tests | Where-Object Id -CEQ 'MT.1024.two'
   if ($state.Mode -ceq 'policy') {
+    $tags = if ($state.ConnectedAD) { 'Preview,LongRunning' } else { 'Preview,LongRunning,AD' }
+    if ($plan.Defaults.Connected -ne $state.ConnectedAD -or
+        ($plan.Defaults.Tags -join ',') -cne $tags -or ($plan.Defaults.Automatic -join ',') -cne $tags -or
+        ($result.Selection.ExcludeTag -join ',') -cne $tags) { throw 'Unexpected locked defaults.' }
+    Write-Host "Verified native defaults $tags and ActiveDirectory=$($state.ConnectedAD)."
+    & (Get-Module Maester.AssessmentEvidence) {
+      param($Observed,$Rows,$Directory)
+      foreach ($case in 'original','duplicate-id','unknown-id','missing-auto','duplicate-tag','opposite-state') {
+        $copy = $Observed.Clone()
+        $copy.Defaults = $Observed.Defaults.Clone()
+        switch ($case) {
+          'duplicate-id' { $copy.RequestedIds += $copy.RequestedIds[0] }
+          'unknown-id' {
+            $copy.Defaults.ExcludedIds = $Observed.Defaults.ExcludedIds.Clone()
+            $copy.Defaults.ExcludedIds[0] = 'OTHER.1'
+          }
+          'missing-auto' { $copy.Defaults.Automatic = @('Preview') }
+          'duplicate-tag' { $copy.Defaults.Tags += 'Preview' }
+          'opposite-state' { $copy.Defaults.Connected = -not $copy.Defaults.Connected }
+        }
+        try {
+          $null = Get-Maester300Coverage -Rows $Rows -NativePlan $copy -RunId $copy.RunId -OutputDirectory $Directory -EnabledWorkloads @()
+          if ($case -cne 'original') { throw "Accepted plan drift $case" }
+        } catch {
+          if ($case -ceq 'original' -or $_.Exception.Message -cnotin 'assessment.v3.defaultTags','assessment.nativePlanMismatch') { throw }
+          Write-Host "Rejected native plan drift $case."
+        }
+      }
+    } $plan $result.Tests $Parameters.OutputFolder
     $decisions = $plan.Controls.Values
     if (@($decisions | Where-Object Reason -CEQ 'Preview').Count -ne 40 -or
         @($decisions | Where-Object Reason -CEQ 'LongRunning').Count -ne 16 -or
@@ -218,6 +253,73 @@ if ($state.PublishedHashes.Count -ne 3 -or @($state.PublishedHashes | Where-Obje
 }
 Write-Output 'Verified all eight offline inventory digests against the 914-entry catalog.'
 
+# Rebuild all three downloaded copies and the receipt digest. The round-trip
+# control proves that re-encoding alone does not explain a rejection.
+function Test-RehashedDefaults {
+  param($Arguments,$Downloads)
+  function Compress-Bytes([byte[]]$Bytes) {
+    $stream = [IO.MemoryStream]::new()
+    try {
+      $gzip = [IO.Compression.GZipStream]::new($stream,[IO.Compression.CompressionMode]::Compress,$true)
+      try { $gzip.Write($Bytes) } finally { $gzip.Dispose() }
+      return ,$stream.ToArray()
+    } finally { $stream.Dispose() }
+  }
+  $html = [IO.File]::ReadAllText($Arguments.FilesByUri[$Downloads.Latest])
+  $payload = $dataElement.Match($html).Groups[1].Value
+  $original = & (Get-Module Maester.AssessmentEvidence) {
+    param($Bytes)
+    Read-Maester300OfflineReport $Bytes (Get-Maester300OfflinePins).Template
+  } ([Text.Encoding]::UTF8.GetBytes($html))
+  $json = ConvertTo-Json -InputObject $original -Depth 100 -Compress
+  $options = $Arguments.Clone()
+  $options.FilesByUri = @{}
+  foreach ($case in 'round-trip','opposite-tags','opposite-context','duplicate','unknown','filter','lost-run','ad-reason') {
+    $r = ConvertFrom-Json -InputObject $json -DateKind String
+    $claim = $state.ReceiptJson | ConvertFrom-Json -AsHashtable -DateKind String
+    $tags = @('Preview','LongRunning')
+    if ($state.ConnectedAD) { $tags += 'AD' }
+    switch ($case) {
+      'opposite-context' {
+        $r.TenantContext.Services.ActiveDirectory = -not $state.ConnectedAD
+        $r.Selection.ExcludeTag = $r.PesterConfig.Filter.ExcludeTag = $tags
+      }
+      'opposite-tags' { $r.Selection.ExcludeTag = $r.PesterConfig.Filter.ExcludeTag = $tags }
+      'duplicate' { $r.Selection.ExcludeTag += 'Preview'; $r.PesterConfig.Filter.ExcludeTag += 'Preview' }
+      'unknown' { $r.Selection.ExcludeTag += 'Other'; $r.PesterConfig.Filter.ExcludeTag += 'Other' }
+      'filter' { $r.PesterConfig.Filter.ExcludeTag = $tags }
+      'lost-run' {
+        $row = $r.Tests | Where-Object Id -CEQ 'MT.1070'
+        $row.Result = 'NotRun'
+        $row.ReasonCode = 'ExcludedById'
+        foreach ($counts in $r,$claim.Assessment.Counts) { $counts.PassedCount--; $counts.NotRunCount++ }
+      }
+      'ad-reason' {
+        $row = $r.Tests | Where-Object Id -CEQ 'AD-CFG-01'
+        if ($row.ReasonCode -cne 'ExcludedById') { throw 'Expected host AD exclusion.' }
+        $row.ReasonCode = 'OptInServiceNotConnected'
+      }
+    }
+    $updated = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $r -Depth 100 -Compress))
+    $bytes = [Text.Encoding]::UTF8.GetBytes($html.Replace($payload,[Convert]::ToBase64String((Compress-Bytes $updated))))
+    $claim.Assessment.ReportSha256 = [Convert]::ToHexStringLower([Security.Cryptography.SHA256]::HashData($bytes))
+    foreach ($name in $Downloads.Keys) {
+      $path = Join-Path $Root "mutated-$name"
+      if ($name -ceq 'Archive') { [IO.File]::WriteAllBytes($path,(Compress-Bytes $bytes)) }
+      else { [IO.File]::WriteAllBytes($path,$bytes) }
+      $options.FilesByUri[$Downloads[$name]] = $path
+    }
+    $accepted = $true
+    try { $null = Assert-Maester300OfflineReceipt @options -Json ($claim | ConvertTo-Json -Depth 12 -Compress) }
+    catch {
+      if ($_.Exception.Message -cne 'validation.candidateReceiptInvalidOrMismatched') { throw }
+      $accepted = $false
+    }
+    if ($accepted -ne ($case -ceq 'round-trip')) { throw "Unexpected rehashed verdict for $case" }
+    Write-Output "Rehashed $case accepted=$accepted"
+  }
+}
+
 function Test-CapturedReceipt {
   param([string[]]$Workloads = @())
   $receipt = $state.Receipt
@@ -245,9 +347,11 @@ function Test-CapturedReceipt {
     ExecutionName='offline-execution'; RunId=$state.CandidateRun; NotBefore=$state.CandidateStartedAfter
     ExpectedSource=$expectedSource; ExpectedModules=$expectedModules; StorageAccount='offline'
     WebApp='offline'; FilesByUri=$files; ExpectedWorkloads=$Workloads
+    ExpectedActiveDirectoryConnected=$state.ConnectedAD
   }
   $null = Assert-Maester300OfflineReceipt @argsForReceipt -Json $state.ReceiptJson
   Write-Output "Accepted the original $($receipt.Assessment.Counts.TotalCount)-row receipt and three exact downloaded reports."
+  if (-not $Workloads.Count) { Test-RehashedDefaults $argsForReceipt $downloads }
   $cases = if ($Workloads.Count) { 'workload tally' } else { 'three-row Investigate'; 'balanced counts'; 'swapped core' }
   foreach ($case in $cases) {
     $modified = $state.ReceiptJson | ConvertFrom-Json -AsHashtable -DateKind String
@@ -269,6 +373,7 @@ function Test-CapturedReceipt {
 }
 Test-CapturedReceipt
 Write-Output 'Accepted mixed Native/Pester results with a policy finding.'
+if ($GraphProfileOnly) { return }
 
 $env:INCLUDE_TEAMS = 'true'
 try {

@@ -2,6 +2,7 @@
 # Local review tool only. No launcher, deployment or publisher imports this module.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$script:GatePin = 'd1955a2bf6a509e3c623fedc864fe741c795175e9f283c4cb7a5f2ba0ba404f7'
 $script:ProfilePin = '1fb5c39464cafa2cc9a527c2cb8fb9c0eefb5da385f72d28bef3e8e67735ea79'
 $script:Scripts = [IO.Path]::GetFullPath("$PSScriptRoot/../../scripts")
 $script:Selected = 'CISA.MS.AAD.5.4','CISA.MS.EXO.17.2','CISA.MS.EXO.2.1'
@@ -61,7 +62,8 @@ function New-CajScope($TenantId, $JobResourceId, $DeploymentSha256, $RuntimeSha2
     if ($hash -cnotmatch '\A[0-9a-f]{64}\z' -or $hash -ceq ('0' * 64)) { throw 'review.pin' }
   }
   [ordered]@{
-    host='azd-maester-containerappjob'; revision='a6c5cc6a0bb4238638069c30e4b5d3ad86be2638'
+    host='azd-maester-containerappjob'; revision='eab7d8d17ef00c4bdd332b77725393e66f0f903a'
+    gateSha256=$script:GatePin
     tenantId=$TenantId; jobResourceId=$JobResourceId; deploymentSha256=$DeploymentSha256
     runtimeSha256=$RuntimeSha256; executionName=$ExecutionName; runId=$RunId; workloadMask=$Mask.ToString()
     profileSha256=$script:ProfilePin; packageSha256=$Profile.packageSha256; catalogSha256=$Profile.catalogSha256
@@ -176,7 +178,7 @@ function Get-CajApplicabilityPlan {
     throw 'review.package'
   }
   $gatePath = "$script:Scripts/Maester.AssessmentEvidence.psm1"
-  if ((Get-FileHash -LiteralPath $gatePath).Hash -ine '259f97482ad32b95d24ba08a8704b284926f0cc98733c3f3187f5ddb00e4cbb3' -or
+  if ((Get-FileHash -LiteralPath $gatePath).Hash -ine $script:GatePin -or
       (Get-FileHash -LiteralPath "$script:Scripts/Invoke-MaesterContainerJob.ps1").Hash -ine
         '4752252e54469fed538ab4477ae8579ac9d8bf437a889753c5c31cf5e73eaef3') { throw 'review.host' }
   $gate = Import-Module $gatePath -PassThru -Scope Local -ErrorAction Stop
@@ -273,7 +275,7 @@ function Assert-CajObservation($Gate, $Plan, $Observation) {
   }
 
   $typed = $Observation.PassThru
-  # Use the unchanged CAJ shape, row health and pilot checks on both projections.
+  # Use the pinned CAJ shape, row health and pilot checks on both projections.
   # As in the runner, the JSON must be the exact pinned depth-5 export.
   $json = (ConvertTo-Json -InputObject $typed -Depth 5 -WarningAction SilentlyContinue) + "`n"
   if ($Observation.JsonBytes -isnot [byte[]] -or
@@ -281,26 +283,17 @@ function Assert-CajObservation($Gate, $Plan, $Observation) {
   $decoded = ConvertFrom-Json -InputObject $json -DateKind Utc
   foreach ($result in $typed,$decoded) {
     & $Gate {
-      param($value,$scope)
+      param($value,$scope,$enabled)
       $counts = Get-Maester300ResultCounts -Result $value -RunId $scope.runId -ExpectedTenantIds @($scope.tenantId)
       if ($counts.ErrorCount -or $counts.InvestigateCount -or
           ($value.Result -ceq 'Failed') -ne ($counts.FailedCount -gt 0)) { throw 'review.result' }
-      $selection = $value.Selection
-      if (-not [object]::Equals($selection.BuiltIn,'All') -or $selection.ExcludeTag -isnot [array] -or
-          $selection.ExcludeTag.Length -ne 3 -or -not [object]::Equals($selection.ExcludeTag[0],'Preview') -or
-          -not [object]::Equals($selection.ExcludeTag[1],'LongRunning') -or
-          -not [object]::Equals($selection.ExcludeTag[2],'AD')) {
-        throw 'review.filters'
-      }
-      foreach ($field in 'UnknownIds','Superseded','IncludeTag') {
-        if ($selection.$field -isnot [array] -or $selection.$field.Length) { throw 'review.filters' }
-      }
+      Assert-Maester300Selection $value $false $enabled
       $folder = $value.OutputFiles.OutputFolder
       if ($folder -isnot [string] -or -not $folder.StartsWith('/')) { throw 'review.folder' }
       Assert-Maester300PilotRow -Rows $value.Tests -File "$folder/profile/Custom/Pilot.Tests.ps1"
       Assert-Maester300PilotFile "$folder/profile/Custom/Pilot.Tests.ps1"
       foreach ($row in $value.Tests) { Assert-Maester300RowHealth $row }
-    } $result $Plan.Scope
+    } $result $Plan.Scope $Plan.EnabledWorkloads
   }
 
   $pending = [Collections.Generic.Dictionary[string,object]]::new($same)

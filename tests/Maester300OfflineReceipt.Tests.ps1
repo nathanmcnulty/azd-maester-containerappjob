@@ -90,12 +90,21 @@ Describe 'Explicit offline 3.0 receipt validation' {
       SchemaVersion='2.1'; CatalogVersion='3.0.0'; EndOfJson='EndOfJson'; Result='Failed'
       TenantId='11111111-1111-4111-8111-111111111111'; ExecutedAt=$now.AddSeconds(-5).ToString('o')
       RunMetadata=@{RunId=$run.ToString('D')}; Tests=$rows
-      Selection=@{DryRun=$false; BuiltIn='All'; ExcludeTag=@('Preview','LongRunning'); IncludeTag=@(); UnknownIds=@(); Superseded=@()}
+      TenantContext=@{TenantId='11111111-1111-4111-8111-111111111111'; Services=@{Graph=$true; Azure=$true; ActiveDirectory=$false}}
+      Selection=@{DryRun=$false; BuiltIn='All'; ExcludeTag=@('Preview','LongRunning','AD'); IncludeTag=@(); UnknownIds=@(); Superseded=@()}
       PowerShellInfo=@{Version='7.6.6'; Edition='Core'; Platform='Unix'}
       SystemInfo=@{ OSPlatform='Linux' }
       LoadedModules=@(foreach ($name in $modules.Keys) { @{ Name=$name; Version=$modules[$name] } })
-      MaesterConfig=@{ ModuleVersion='3.0.0'; Metadata=@{RunId=$run.ToString('D')} }
+      MaesterConfig=@{
+        ModuleVersion='3.0.0'; Metadata=@{RunId=$run.ToString('D')}
+        Selection=@{
+          BuiltIn='All'; DefaultAction='Run'; IncludePreview=$false; IncludeLongRunning=$false
+          Tag=@(); ExcludeTag=@(); TestId=@(); ExcludeTestId=@(); Product=@(); ExcludeProduct=@()
+          Feature=@(); Area=@(); Severity=@(); Suite=@(); Pack=@()
+        }
+      }
       PesterConfig=@{
+        Filter=@{Tag=@(); ExcludeTag=@('Preview','LongRunning','AD'); Line=@(); ExcludeLine=@(); FullName=@()}
         Run=@{Path=@('/run/profile/Custom/Pilot.Tests.ps1')}
         TestResult=@{ Enabled=$true; OutputFormat='NUnit3'; OutputPath='/run/pester-engine.nunit3.xml' }
       }
@@ -131,6 +140,56 @@ Describe 'Explicit offline 3.0 receipt validation' {
     Write-FixtureReport
     $json = $receipt | ConvertTo-Json -Depth 10 -Compress
     (Assert-Maester300OfflineReceipt @argsForReceipt -Json $json).Assessment.Counts.TotalCount | Should -Be 7
+  }
+  It 'accepts the connected pair only with an independent connected expectation' {
+    $report.TenantContext.Services.ActiveDirectory = $true
+    $report.Selection.ExcludeTag = @('Preview','LongRunning')
+    $report.PesterConfig.Filter.ExcludeTag = @('Preview','LongRunning')
+    Write-FixtureReport
+    $json = $receipt | ConvertTo-Json -Depth 10 -Compress
+    { Assert-Maester300OfflineReceipt @argsForReceipt -Json $json } | Should -Throw 'validation.candidateReceiptInvalidOrMismatched'
+    (Assert-Maester300OfflineReceipt @argsForReceipt -ExpectedActiveDirectoryConnected -Json $json).Assessment.Counts.TotalCount | Should -Be 6
+  }
+  It 'rejects a disconnected report when a connected session was expected' {
+    $json = $receipt | ConvertTo-Json -Depth 10 -Compress
+    { Assert-Maester300OfflineReceipt @argsForReceipt -ExpectedActiveDirectoryConnected -Json $json } | Should -Throw 'validation.candidateReceiptInvalidOrMismatched'
+  }
+  It 'rejects rehashed selection and context drift for <_>' -ForEach @(
+    'missing-ad','duplicate-ad','duplicate-default','unknown','wrong-case','reordered','nested',
+    'missing-state','null-state','string-state','array-state','wrong-state','disconnected-graph','disconnected-workload',
+    'wrong-filter','hidden-filter','configured-ad','hidden-id','preview-override','long-override','lost-singleton'
+  ) {
+    switch ($_) {
+      'missing-ad' { $report.Selection.ExcludeTag = @('Preview','LongRunning') }
+      'duplicate-ad' { $report.Selection.ExcludeTag += 'AD' }
+      'duplicate-default' { $report.Selection.ExcludeTag[0] = 'LongRunning' }
+      'unknown' { $report.Selection.ExcludeTag[2] = 'Other' }
+      'wrong-case' { $report.Selection.ExcludeTag[2] = 'ad' }
+      'reordered' { $report.Selection.ExcludeTag = @('AD','Preview','LongRunning') }
+      'nested' { $report.Selection.ExcludeTag[2] = @('AD') }
+      'missing-state' { $report.TenantContext.Services.Remove('ActiveDirectory') }
+      'null-state' { $report.TenantContext.Services.ActiveDirectory = $null }
+      'string-state' { $report.TenantContext.Services.ActiveDirectory = 'false' }
+      'array-state' { $report.TenantContext.Services.ActiveDirectory = @($false) }
+      'wrong-state' { $report.TenantContext.Services.ActiveDirectory = $true }
+      'disconnected-graph' { $report.TenantContext.Services.Graph = $false }
+      'disconnected-workload' { $report.TenantContext.Services.Azure = $false }
+      'wrong-filter' { $report.PesterConfig.Filter.ExcludeTag = @('Preview','LongRunning') }
+      'hidden-filter' { $report.PesterConfig.Filter.ExcludeLine = @('hidden') }
+      'configured-ad' { $report.MaesterConfig.Selection.ExcludeTag = @('AD') }
+      'hidden-id' { $report.MaesterConfig.Selection.ExcludeTestId = @('MT.1069') }
+      'preview-override' { $report.MaesterConfig.Selection.IncludePreview = $true }
+      'long-override' { $report.MaesterConfig.Selection.IncludeLongRunning = $true }
+      'lost-singleton' {
+        $rows[3].Result = 'NotRun'
+        $rows[3].ReasonCode = 'ExcludedById'
+        foreach ($counts in $report,$receipt.Assessment.Counts) { $counts.PassedCount--; $counts.NotRunCount++ }
+      }
+    }
+    Write-FixtureReport
+    $receipt.Assessment.ReportSha256 | Should -Not -Be $digest
+    $json = $receipt | ConvertTo-Json -Depth 10 -Compress
+    { Assert-Maester300OfflineReceipt @argsForReceipt -Json $json } | Should -Throw 'validation.candidateReceiptInvalidOrMismatched'
   }
   It 'rejects inconsistent payloads even with matching file hashes for <_>' -ForEach @(
     'opaque','second-slot','wrong-template','bad-encoding','array-payload','duplicate-payload',
