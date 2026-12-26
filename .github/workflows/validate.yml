@@ -112,23 +112,44 @@ jobs:
           --mount type=bind,source="${{ github.workspace }}/scripts/Test-ContainerRuntime.ps1",target=/tmp/Test-ContainerRuntime.ps1,readonly
           maester-runtime:validation pwsh -NoLogo -NoProfile -File /tmp/Test-ContainerRuntime.ps1
 
+      - name: Build the retained Maester 2.3.0 image for legacy compatibility tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          legacy_context="$(mktemp -d)"
+          trap 'rm -rf "$legacy_context"' EXIT
+          git archive HEAD | tar -x -C "$legacy_context"
+          python3 - "$legacy_context/runtime-packages.lock.json" <<'PYTHON'
+          import json
+          import pathlib
+          import sys
+
+          path = pathlib.Path(sys.argv[1])
+          lock = json.loads(path.read_text())
+          maester = next(item for item in lock["packages"] if item["name"] == "Maester")
+          maester["version"] = "2.3.0"
+          maester["sha256"] = "95F720822D04271F5E15F4665BC017111DC72E17B97E5D0525CB4EC2FF5BD0B0"
+          path.write_text(json.dumps(lock, indent=2) + "\n")
+          PYTHON
+          docker build --platform linux/amd64 --tag maester-runtime:legacy "$legacy_context"
+
       - name: Qualify actual Maester 2.3.0 results and strict gates offline
         run: >-
           docker run --rm --network none --env POWERSHELL_TELEMETRY_OPTOUT=1 --env DOTNET_CLI_TELEMETRY_OPTOUT=1
           --mount type=bind,source="${{ github.workspace }}",target=/repo,readonly
-          maester-runtime:validation pwsh -NoLogo -NoProfile -File /repo/tests/Invoke-Maester230Compatibility.ps1
+          maester-runtime:legacy pwsh -NoLogo -NoProfile -File /repo/tests/Invoke-Maester230Compatibility.ps1
 
       - name: Qualify locked assessment reads and mail timing offline
         run: >-
           docker run --rm --network none --env POWERSHELL_TELEMETRY_OPTOUT=1 --env DOTNET_CLI_TELEMETRY_OPTOUT=1
           --mount type=bind,source="${{ github.workspace }}",target=/repo,readonly
-          maester-runtime:validation pwsh -NoLogo -NoProfile -File /repo/tests/Invoke-Maester230LockedReadCompatibility.ps1 -UseInstalledModules
+          maester-runtime:legacy pwsh -NoLogo -NoProfile -File /repo/tests/Invoke-Maester230LockedReadCompatibility.ps1 -UseInstalledModules
 
       - name: Qualify the unchanged approved drift suite against Maester 2.3.0
         run: >-
           docker run --rm --network none --env POWERSHELL_TELEMETRY_OPTOUT=1 --env DOTNET_CLI_TELEMETRY_OPTOUT=1
           --mount type=bind,source="${{ github.workspace }}",target=/repo,readonly
-          maester-runtime:validation pwsh -NoLogo -NoProfile -File /repo/tests/Invoke-Maester230DriftCompatibility.ps1
+          maester-runtime:legacy pwsh -NoLogo -NoProfile -File /repo/tests/Invoke-Maester230DriftCompatibility.ps1
 
       - name: Verify the packaged ACR production invocation offline
         run: >-
@@ -137,7 +158,7 @@ jobs:
 
       - name: Exercise Caddy opt-in through the packaged launcher
         shell: bash
-        run: sh ./viewer/tests/Test-ViewerImageLauncher.sh maester-runtime:validation
+        run: sh ./viewer/tests/Test-ViewerImageLauncher.sh maester-runtime:legacy
 
       - name: Build and inspect the paired Caddy workers
         shell: bash

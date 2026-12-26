@@ -10,7 +10,7 @@ Deploys a production-style Maester automation solution on Azure with:
 - Optional App Service + Easy Auth portal in WebApp mode
 - [Offline Static Web Apps Standard publisher contract](publisher/README.md) for a separately reviewed publisher
 
-The deployed assessment uses Maester **3.0.0** and defaults to two Entra authorization-policy checks. See the [coverage and permission changes](docs/maester-300-pilot.md).
+The deployed assessment uses Maester **3.0.0** with the broad built-in assessment and the configured connectors. See the [coverage and permission changes](docs/maester-300-pilot.md).
 
 ## Quickstart (recommended)
 

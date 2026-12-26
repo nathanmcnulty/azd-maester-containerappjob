@@ -622,8 +622,8 @@ if ($EnableMaester300Evidence) {
   }
 }
 $useHostedMaester = $moduleVersions['Maester'] -ceq '3.0.0' -and -not $EnableMaester300Evidence
-if ($useHostedMaester -and ($EnableCustomTests -or $EnableApprovedDrift)) {
-  throw 'Approved custom and drift assessments require the retained Maester 2.3.0 runtime bundle.'
+if ($useHostedMaester -and ($EnableCustomTests -or $EnableApprovedDrift -or $EnableCaddyViewerProjection)) {
+  throw 'Approved custom and drift assessments and the paired Caddy viewer require the retained Maester 2.3.0 runtime.'
 }
 
 # Read config from environment variables
@@ -917,6 +917,7 @@ try {
 if ($useHostedMaester) {
   $junitPath = Join-Path $tempRoot 'assessment-junit.xml'
   $hostedAssessment = Invoke-MaesterHostedAssessment -OutputDirectory $tempRoot -JUnitPath $junitPath `
+    -IncludeAzure $includeAzure -IncludeExchange $includeExchange -IncludeTeams $includeTeams `
     -IncludeAdditionalGraphChecks:($env:MAESTER_ENABLE_ADDITIONAL_GRAPH_CHECKS -ieq 'true')
   $outputHtmlPath = $hostedAssessment.ReportPath
   $assessmentEvidence = $hostedAssessment.Evidence

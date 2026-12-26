@@ -277,10 +277,14 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     $legacyBytes = Get-Content -LiteralPath $stagedLock -Raw
     $deployableLock | Set-Content -LiteralPath $stagedLock
     $fixtureVersions.Maester = '3.0.0'
-    $nativeModule = New-Module -Name Maester -ScriptBlock {
+    $nativeDirectory = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'native-module')).FullName
+    @{ CatalogVersion = '3.0.0'; Tests = @(@{ Id = 'MT.1068'; Service = @('Graph'); InstanceSource = $null }) } |
+      ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $nativeDirectory 'Maester.TestCatalog.json')
+    $nativePath = Join-Path $nativeDirectory 'Maester.psm1'
+    $nativeSource = {
       function Invoke-Maester {
-        param($OutputFolder, [string[]]$TestId)
-        if (($TestId -join ',') -cne 'MT.1068,MT.1069') { throw 'Unexpected hosted selection' }
+        param($OutputFolder, [string[]]$TestId, [string[]]$ExcludeTestId)
+        if ($TestId.Count -or $ExcludeTestId -cnotcontains 'MT.1238') { throw 'Unexpected hosted selection' }
         $report = Join-Path $OutputFolder 'assessment.html'
         '<html>native fixture</html>' | Set-Content -LiteralPath $report
         [pscustomobject]@{
@@ -290,26 +294,28 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
           Tests = @(
             [pscustomobject]@{ Id = 'MT.1068'; Format = 'Native'; Result = 'Passed' }
             [pscustomobject]@{ Id = 'MT.1069'; Format = 'Native'; Result = 'Failed' }
+            [pscustomobject]@{ Id = 'MT.1024.fixture'; Format = 'Native'; Result = 'Passed' }
             [pscustomobject]@{ Id = 'MT.1238'; Format = 'Native'; Result = 'NotRun' }
           )
-          TotalCount = 3; PassedCount = 1; FailedCount = 1; InvestigateCount = 0
+          TotalCount = 4; PassedCount = 2; FailedCount = 1; InvestigateCount = 0
           SkippedCount = 0; NotRunCount = 1; ErrorCount = 0
         }
       }
       function Export-MtTestResultXml {
         param($Result, $Path, $Format)
-        '<testsuites tests="2"/>' | Set-Content -LiteralPath $Path
+        '<testsuites tests="3"/>' | Set-Content -LiteralPath $Path
       }
       Export-ModuleMember -Function Invoke-Maester
     }
-    & $importModuleCommand -ModuleInfo $nativeModule -Global
+    $nativeSource.ToString() | Set-Content -LiteralPath $nativePath
+    $nativeModule = & $importModuleCommand -Name $nativePath -Global -PassThru
     try {
       $null = & (Join-Path $staged 'Invoke-MaesterContainerJob.ps1')
       $global:ReceiptRunner.Uploads.Count | Should -Be 3
       $r = $global:ReceiptRunner.Receipt
       $r.Runtime.Modules.Maester | Should -BeExactly '3.0.0'
       $r.Assessment.Counts.NotRunCount | Should -Be 1
-      $r.Assessment.JunitTests | Should -Be 2
+      $r.Assessment.JunitTests | Should -Be 3
       if ($PSVersionTable.PSVersion.ToString() -ceq '7.6.6') {
         $verified = Assert-MaesterValidationReceipt -Json $global:ReceiptRunner.ReceiptJson `
           -ExecutionName $r.ExecutionName -ExpectedSource $r.Source -ExpectedModules $r.Runtime.Modules -NotBefore ([datetimeoffset]::UtcNow.AddMinutes(-1)) -ExpectWebApp $false
