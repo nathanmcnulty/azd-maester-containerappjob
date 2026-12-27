@@ -106,7 +106,7 @@
         {
           "source": "components/viewer/maester-caddy-viewer/content-policy-sources.json",
           "target": "viewer/vendor/Azd.MaesterCaddyViewer/content-policy-sources.json",
-          "sha256": "da9160837151aea26d28532ab126a10d1bd95d447dd37735fb558b53450363e8"
+          "sha256": "f9ab586026a65afe4bdf3f1a709fdec3058d98f010bbf8e3cc6e583a0b5b9c55"
         },
         {
           "source": "components/viewer/maester-caddy-viewer/infra/modules/maester-viewer-auth.bicep",

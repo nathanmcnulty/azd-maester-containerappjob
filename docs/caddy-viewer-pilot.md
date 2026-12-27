@@ -2,7 +2,7 @@
 
 This candidate stages the canonical Caddy viewer source for the Container Apps Job host. It continues the [Container prototype](https://github.com/nathanmcnulty/azd-maester-containerappjob/pull/29) for [host issue #42](https://github.com/nathanmcnulty/azd-maester-containerappjob/issues/42) and the [two-host review](https://github.com/nathanmcnulty/azd-reference/issues/129).
 
-The component lock records `maester-caddy-viewer@0.2.2` from [Reference b7c8e44](https://github.com/nathanmcnulty/azd-reference/commit/b7c8e448022b86f6dc85376e4e2b03a57f3dfcb2). The container host uses the same 3.0.0 content policy, derived file and build recipe as Azure Automation. The lock records each applied derivative. Build with `viewer/vendor/Azd.MaesterCaddyViewer` as the Docker context and its `viewer/Dockerfile` as the build file.
+The component lock records `maester-caddy-viewer@0.2.2` from [Reference b7c8e44](https://github.com/nathanmcnulty/azd-reference/commit/b7c8e448022b86f6dc85376e4e2b03a57f3dfcb2). The container host shares the Maester 3.0.0 content module and Dockerfile overrides with Azure Automation. Its projection module also requires schema 2.0 manifests and pointers. The policy ledger records the upstream and host hashes for these overrides, and the lock records the host file hashes. Build with `viewer/vendor/Azd.MaesterCaddyViewer` as the Docker context and its `viewer/Dockerfile` as the build file.
 
 Prepare the local Linux x64 image pair from the same locked build context.
 
