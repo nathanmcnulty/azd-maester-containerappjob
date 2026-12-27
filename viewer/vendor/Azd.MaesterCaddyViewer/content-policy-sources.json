@@ -24,7 +24,7 @@
     "path": "scripts/Maester.ViewerProjection.psm1",
     "schemaVersion": "2.0",
     "contentPolicy": "maester-viewer-content-v3",
-    "upstreamComponentSha256": "c1fb38d32150d8f605892400c0c6c35714843968b2c502e7d8c1bb6700187f5f",
+    "upstreamComponentSha256": "3a3bb89699a378cdc6061062ae36b2f5fff89a58553bb94f4d58d533fa244011",
     "sha256": "9ec2be259c578aeb27fe8f65d4460850a2fa6c46aa907b15df749ad073dfc418"
   }
 }
