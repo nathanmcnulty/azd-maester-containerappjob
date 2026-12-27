@@ -35,14 +35,14 @@ jobs:
           Install-Module Pester -RequiredVersion 6.3.0 -Scope CurrentUser -Force
       - name: Install pinned Bicep compiler for compiled infrastructure tests
         run: |
-          az bicep install --version v0.42.1
+          az bicep install --version v0.46.1
           if ($LASTEXITCODE -ne 0) { throw 'Bicep installation failed.' }
           $azureConfigDir = if ($env:AZURE_CONFIG_DIR) { $env:AZURE_CONFIG_DIR } else { Join-Path $HOME '.azure' }
           $bicepPath = Join-Path $azureConfigDir 'bin/bicep'
           if (-not (Test-Path -LiteralPath $bicepPath -PathType Leaf)) { throw 'Installed Bicep compiler was not found.' }
           $version = & $bicepPath --version
-          if ($LASTEXITCODE -ne 0 -or $version -cnotmatch '^Bicep CLI version 0\.42\.1 \(') {
-            throw 'Expected Bicep CLI version 0.42.1.'
+          if ($LASTEXITCODE -ne 0 -or $version -cnotmatch '^Bicep CLI version 0\.46\.1 \(') {
+            throw 'Expected Bicep CLI version 0.46.1.'
           }
           "BICEP_CLI_PATH=$bicepPath" >> $env:GITHUB_ENV
       - name: Run repository tests
