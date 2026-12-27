@@ -1,5 +1,7 @@
 # Maester 2.3.0 source upgrade
 
+Historical notes for the retired runtime. The [current 3.0.0 contract](maester-300-pilot.md) governs deployment, evidence, and approvals.
+
 This change pairs the stable **2.3.0** package and its bundled test suite with the
 reviewed, vendored Full/Minimal permission manifest. It does not grant consent,
 register applications, deploy resources, send mail, or certify a native job.

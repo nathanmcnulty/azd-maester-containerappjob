@@ -21,6 +21,8 @@ param includeAzureOption string = 'false'
 param includeACROption string = 'false'
 param jobTriggerType string = 'Manual'
 param mailRecipient string = ''
+@description('Run additional Graph checks after you have reviewed and granted their application permissions.')
+param enableAdditionalGraphChecks bool = false
 param webAppSkuName string = 'F1'
 
 // The hook creates/captures the group first. Declare it so azd down can discover
@@ -49,6 +51,7 @@ module maester 'resources.bicep' = {
     includeAzureOption: includeAzureOption
     includeACROption: includeACROption
     jobTriggerType: jobTriggerType
+    enableAdditionalGraphChecks: enableAdditionalGraphChecks
     mailRecipient: mailRecipient
     webAppSkuName: webAppSkuName
   }

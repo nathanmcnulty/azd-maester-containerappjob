@@ -7,14 +7,57 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     $staged = Join-Path $TestDrive 'mounted'
     New-Item -ItemType Directory $staged | Out-Null
     foreach ($name in 'Invoke-MaesterContainerJob.ps1','Maester.AssessmentEvidence.psm1') { Copy-Item (Join-Path $repo "scripts/$name") $staged }
-    Copy-Item (Join-Path $repo 'runtime-packages.lock.json') $staged
-    $moduleRoot = Join-Path $TestDrive 'Maester'
-    New-Item -ItemType Directory (Join-Path $moduleRoot 'tests/Maester/Entra') -Force | Out-Null
-    Set-Content (Join-Path $moduleRoot 'tests/fixture.Tests.ps1') '# offline fixture, never executed'
-    # The complete runner prepares the actual locked What-If test before its
-    # mocked Invoke-Maester call; retain real upstream bytes at that boundary.
-    Copy-Item (Join-Path $PSScriptRoot 'fixtures/maester-230/WhatIfDiscovery.ps1') (Join-Path $moduleRoot 'tests/Maester/Entra/Test-ConditionalAccessWhatIf.Tests.ps1')
-    Copy-Item (Join-Path $PSScriptRoot 'fixtures/maester-230/RecommendationDiscovery.ps1') (Join-Path $moduleRoot 'tests/Maester/Entra/Test-EntraRecommendations.Tests.ps1')
+    $stagedLock = Join-Path $staged 'runtime-packages.lock.json'
+    $deployableLock = Get-Content -LiteralPath (Join-Path $repo 'runtime-packages.lock.json') -Raw
+    $deployableLock | Set-Content -LiteralPath $stagedLock
+    $moduleRoot = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'maester-module')).FullName
+    @{ CatalogVersion = '3.0.0'; Tests = @(@{ Id = 'MT.1068'; Service = @('Graph'); InstanceSource = $null }) } |
+      ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $moduleRoot 'Maester.TestCatalog.json')
+    $nativeSource = {
+      function Invoke-Maester {
+        [CmdletBinding()]
+        param($Path, $Config, $OutputFolder, $OutputFolderFileName, [string[]]$ExcludeTestId, $PesterConfiguration,
+            [switch]$PassThru, [switch]$SkipVersionCheck, [switch]$DisableTelemetry, [switch]$SkipGraphConnect,
+            [switch]$SkipPack, [switch]$NonInteractive)
+        if ($ExcludeTestId -cnotcontains 'MT.1238' -or -not $SkipGraphConnect -or -not $PassThru) { throw 'Unexpected hosted selection' }
+        $global:ReceiptRunner.Assessments++
+        $mode = $global:ReceiptRunner.Mode
+        $report = Join-Path $OutputFolder 'assessment.html'
+        if ($mode -ne 'no-report') { '<html>private fixture</html>' | Set-Content -LiteralPath $report }
+        if ($mode -eq 'engine-error') {
+          '<test-run><test-suite result="Error"><failure/></test-suite></test-run>' | Set-Content -LiteralPath $PesterConfiguration.TestResult.OutputPath
+        }
+        if ($mode -eq 'error-stream') { Write-Error 'synthetic upstream detail' -ErrorAction Continue }
+        $extraResult = if ($mode -eq 'maester-error') { 'Error' } else { 'Passed' }
+        [pscustomobject]@{
+          CurrentVersion = '3.0.0'; CatalogVersion = '3.0.0'; SchemaVersion = '2.1'; EndOfJson = 'EndOfJson'
+          Selection = [pscustomobject]@{ DryRun = $false }
+          OutputFiles = [pscustomobject]@{ OutputHtmlFile = $report }
+          Tests = @(
+            [pscustomobject]@{ Id = 'MT.1068'; Format = 'Native'; ErrorRecord = @(); Diagnostics = @(); ReasonCode = $null; Result = 'Passed' }
+            [pscustomobject]@{ Id = 'MT.1069'; Format = 'Native'; ErrorRecord = @(); Diagnostics = @(); ReasonCode = $null; Result = 'Failed' }
+            [pscustomobject]@{ Id = 'MT.1024.fixture'; Format = 'Native'; ErrorRecord = @(); Diagnostics = @(); ReasonCode = $null; Result = $extraResult }
+            [pscustomobject]@{ Id = 'MT.1238'; Format = 'Native'; ErrorRecord = @(); Diagnostics = @(); ReasonCode = $null; Result = 'NotRun' }
+          )
+          TotalCount = 4; PassedCount = (1 + [int]($extraResult -eq 'Passed')); FailedCount = 1
+          InvestigateCount = 0; SkippedCount = 0; NotRunCount = 1; ErrorCount = [int]($extraResult -eq 'Error')
+        }
+      }
+      function Export-MtTestResultXml {
+        param($MaesterResults, $Path, $Format)
+        '<testsuites tests="3"/>' | Set-Content -LiteralPath $Path
+      }
+      Export-ModuleMember -Function Invoke-Maester
+    }
+    $nativePath = Join-Path $moduleRoot 'OfflineMaester.psm1'
+    $nativeSource.ToString() | Set-Content -LiteralPath $nativePath
+    & $getModuleCommand -Name Maester -All | Remove-Module -Force
+    $nativeModule = & $importModuleCommand -Name $nativePath -Global -PassThru
+    $gatePath = Join-Path $staged 'Maester.AssessmentEvidence.psm1'
+    $gateSource = Get-Content -LiteralPath $gatePath -Raw
+    $gateSource.Replace('Maester\Invoke-Maester', 'OfflineMaester\Invoke-Maester').
+      Replace('$discoveryWitness = Get-MaesterDiscoveryWitness', '$discoveryWitness = [ordered]@{}') |
+      Set-Content -LiteralPath $gatePath
     $fixtureVersions = @{}
     (Get-Content (Join-Path $staged 'runtime-packages.lock.json') -Raw | ConvertFrom-Json).packages | ForEach-Object { $fixtureVersions[$_.name]=$_.version }
     $envNames = @('TEMP','TMPDIR','STORAGE_ACCOUNT_NAME','INCLUDE_EXCHANGE','INCLUDE_TEAMS','INCLUDE_AZURE','MAIL_RECIPIENT','WEB_APP_NAME','WEB_APP_RESOURCE_GROUP_NAME','CONTAINER_APP_JOB_EXECUTION_NAME')
@@ -40,10 +83,10 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     $env:TMPDIR = $env:TEMP
     $env:STORAGE_ACCOUNT_NAME = 'offlinestorage'
     $env:CONTAINER_APP_JOB_EXECUTION_NAME = 'offline-execution'
-    $global:ReceiptRunner = @{ Mode='good'; Uploads=[Collections.Generic.List[string]]::new(); Receipt=$null; ReceiptJson=$null; Auth=0; Claims=0; MaxRetry=3 }
+    $global:ReceiptRunner = @{ Mode='good'; Uploads=[Collections.Generic.List[string]]::new(); Receipt=$null; ReceiptJson=$null; Assessments=0; Auth=0; Claims=0; MaxRetry=3 }
     Mock Get-Module { & $getModuleCommand -Name $Name -ListAvailable:$ListAvailable }
     Mock Get-Module {
-      [pscustomobject]@{ Name=$Name; Version=[version]$fixtureVersions[([string]$Name[0])]; Path=(Join-Path $moduleRoot 'Maester.psd1') }
+      [pscustomobject]@{ Name=$Name; Version=[version]$fixtureVersions[([string]$Name[0])]; Path=(Join-Path $moduleRoot 'Maester.psd1'); ModuleBase=$moduleRoot }
     } -ParameterFilter { $Name -in @('Az.Accounts','Microsoft.Graph.Authentication','Pester','Maester','DnsClient-PS') }
     Mock Import-Module {
       if ([string]$Name -cne (Join-Path $staged 'Maester.AssessmentEvidence.psm1')) { throw 'Unexpected module import' }
@@ -54,21 +97,6 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     Mock Connect-MgGraph { $global:ReceiptRunner.Auth++ }
     Mock Get-MgContext { [pscustomobject]@{ TenantId='offline-tenant' } }
     Mock Get-AzAccessToken { [pscustomobject]@{ Token=(ConvertTo-SecureString 'offline-token' -AsPlainText -Force) } }
-    Mock Invoke-Maester {
-      $PassThru | Should -BeTrue
-      $DisableTelemetry | Should -BeTrue
-      $SkipVersionCheck | Should -BeTrue
-      $PesterConfiguration.TestResult.OutputFormat.Value | Should -Be 'JUnitXml'
-      $report = Join-Path $OutputFolder 'assessment.html'
-      $r = New-TestAssessmentResult $Path
-      $r | Add-Member OutputFiles ([pscustomobject]@{ OutputHtmlFile=$report })
-      if ($global:ReceiptRunner.Mode -eq 'maester-error') { $r.Tests[0].Result='Error'; $r.PassedCount=0; $r.ErrorCount=1 }
-      if ($global:ReceiptRunner.Mode -ne 'no-report') { Set-Content $report '<html>private fixture</html>' }
-      $errors = if ($global:ReceiptRunner.Mode -eq 'engine-error') { 1 } else { 0 }
-      Set-Content $PesterConfiguration.TestResult.OutputPath.Value "<testsuites tests=`"5`" errors=`"$errors`" failures=`"1`" disabled=`"3`" />"
-      if ($global:ReceiptRunner.Mode -eq 'error-stream') { Write-Error 'synthetic upstream detail' -ErrorAction Continue }
-      $r
-    }
     Mock Invoke-WebRequest {
       $global:ReceiptRunner.Claims++
       if ($Uri -cne 'https://offlinestorage.blob.core.windows.net/latest/mail-dispatch/container-app-job/offline-execution.json' -or
@@ -110,6 +138,7 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     foreach ($name in $envNames) { [Environment]::SetEnvironmentVariable($name,$savedEnv[$name]) }
   }
   AfterAll {
+    if ($nativeModule) { Remove-Module -ModuleInfo $nativeModule -Force }
     foreach ($name in $savedFunctions.Keys) {
       Remove-Item "function:$name" -ErrorAction SilentlyContinue
       if ($savedFunctions[$name]) { Set-Item "function:global:$name" $savedFunctions[$name] }
@@ -143,7 +172,7 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     $verified.Assessment.Outcome | Should -Be 'Completed'
     $global:ReceiptRunner.Receipt.Runtime.PowerShell | Should -BeExactly $PSVersionTable.PSVersion.ToString()
     ($output -join "`n") | Should -Not -Match 'private fixture|offline-token|offline-tenant'
-    Should -Invoke Invoke-Maester -Times 1 -Exactly
+    $global:ReceiptRunner.Assessments | Should -Be 1
     Should -Invoke Send-MtMail -Times 0 -Exactly
     $global:ReceiptRunner.Claims | Should -Be 0
   }
@@ -158,7 +187,7 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     $null = & (Join-Path $staged 'Invoke-MaesterContainerJob.ps1')
     $global:ReceiptRunner.Receipt.Publication.Mail | Should -Be 'UpstreamUnverified'
     $global:ReceiptRunner.MaxRetry | Should -Be 3
-    Should -Invoke Invoke-Maester -Times 1 -Exactly -ParameterFilter { -not $MailRecipient -and -not $MailUserId }
+    $global:ReceiptRunner.Assessments | Should -Be 1
     Should -Invoke Send-MtMail -Times 1 -Exactly -ParameterFilter {
       $Recipient -eq 'recipient@example.invalid' -and $UserId -eq $Recipient -and
         [string]::IsNullOrEmpty($TestResultsUri) -and $MaesterResults.FailedCount -eq 1 -and $MaesterResults.ErrorCount -eq 0
@@ -237,9 +266,9 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     }
     $receiptCount = [int]($null -ne $global:ReceiptRunner.Receipt)
     "Writes=$($global:ReceiptRunner.Uploads.Count); Receipts=$receiptCount" | Should -BeExactly 'Writes=0; Receipts=0'
-    $failure | Should -BeExactly 'Invoke-Maester failed: assessment.errorStream'
+    $failure | Should -BeExactly 'assessment.invocationErrors'
     [bool](($observed -join "`n") -match 'synthetic upstream detail|private fixture|offline-token|offline-tenant') | Should -BeFalse
-    Should -Invoke Invoke-Maester -Times 1 -Exactly
+    $global:ReceiptRunner.Assessments | Should -Be 1
     Should -Invoke Send-MtMail -Times 0 -Exactly
   }
   It 'records archive failure without claiming required publication succeeded' {
@@ -259,7 +288,7 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     ($output -join "`n") | Should -Match 'runtime-only'
     $global:ReceiptRunner.Auth | Should -Be 0
     $global:ReceiptRunner.Uploads.Count | Should -Be 0
-    Should -Invoke Invoke-Maester -Times 0 -Exactly
+    $global:ReceiptRunner.Assessments | Should -Be 0
     Should -Invoke Send-MtMail -Times 0 -Exactly
   }
   It 'rejects missing or newline-suffixed execution identity before authentication' -ForEach @($null, "offline-execution`n") {
@@ -267,4 +296,14 @@ Describe 'Maintained complete runner entrypoint evidence (offline)' {
     { & (Join-Path $staged 'Invoke-MaesterContainerJob.ps1') } | Should -Throw '*executionIdentityMissing*'
     $global:ReceiptRunner.Auth | Should -Be 0
   }
+  It 'rejects the legacy package lock before authentication' {
+    $legacy = $deployableLock | ConvertFrom-Json
+    ($legacy.packages | Where-Object name -eq 'Maester').version = '2.3.0'
+    try {
+      $legacy | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $stagedLock
+      { & (Join-Path $staged 'Invoke-MaesterContainerJob.ps1') } | Should -Throw '*assessment.maester300Required*'
+      $global:ReceiptRunner.Auth | Should -Be 0
+    } finally { $deployableLock | Set-Content -LiteralPath $stagedLock }
+  }
+
 }

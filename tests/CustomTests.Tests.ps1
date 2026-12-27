@@ -96,6 +96,7 @@ Describe 'Inert fixture' {
   }
 
   It 'rejects incompatible runtime metadata and a foreign host before discovery' -ForEach @(
+    @{ Key = 'SchemaVersion'; Value = 1 },
     @{ Key = 'Maester'; Value = '2.2.0' },
     @{ Key = 'Pester'; Value = '5.7.1' },
     @{ Key = 'PowerShellMinimum'; Value = '7.4' },
@@ -151,9 +152,9 @@ Describe 'Inert fixture' {
     $inventory = Add-MaesterCustomTests $package $composite
     $inventory['Custom/README.md'] | Should -BeExactly $hash
     Test-Path "$locked/notes.md" | Should -BeTrue
-    $packageCase = @{ ScriptBlockFile = "$composite/Custom/Arithmetic.Tests.ps1"; Id = 'CUSTOM.DEMO.1'; Result = 'Passed' }
+    $packageCase = @{ ScriptBlockFile = "$composite/Custom/Arithmetic.Tests.ps1"; Id = 'CUSTOM.DEMO.1'; Source = 'Custom'; Format = 'Pester'; Result = 'Passed' }
     $lockedCase = @{ ScriptBlockFile = "$locked/Placeholder.Tests.ps1"; Id = 'LOCKED.1'; Result = 'Passed' }
-    $output = [pscustomobject]@{ Tests = @($lockedCase, $packageCase) }
+    $output = [pscustomobject]@{ CurrentVersion = '3.0.0'; CatalogVersion = '3.0.0'; SchemaVersion = '2.1'; Tests = @($lockedCase, $packageCase) }
     (Get-MaesterCustomEvidence $package @($output) $composite).ExecutedIds | Should -BeExactly 'CUSTOM.DEMO.1'
     $lockedCase.Id = 'custom.demo.1'
     { Get-MaesterCustomEvidence $package @($output) $composite } | Should -Throw '*custom.resultInventoryMismatch*'
@@ -199,12 +200,12 @@ Describe 'Inert fixture' {
     $cleanup = $ast.Find({
       param($node)
       $node -is [Management.Automation.Language.IfStatementAst] -and
-        $node.Clauses[0].Item1.Extent.Text -ceq '$EnableCustomTests -and $tempRoot'
+        $node.Clauses[0].Item1.Extent.Text -ceq '-not $EnableApprovedDrift -and $tempRoot'
     }, $true).Extent.Text
     $cleanup | Should -Not -BeNullOrEmpty
     $package = New-FixturePackage
     $tempRoot = $composite
-    $EnableCustomTests = $true
+    $EnableApprovedDrift = $false
     $null = Add-MaesterCustomTests (Read-MaesterCustomPackage $destination $package.ManifestSha256) $tempRoot
     try {
       try {

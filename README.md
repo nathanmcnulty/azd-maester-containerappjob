@@ -10,6 +10,8 @@ Deploys a production-style Maester automation solution on Azure with:
 - Optional App Service + Easy Auth portal in WebApp mode
 - [Offline Static Web Apps Standard publisher contract](publisher/README.md) for a separately reviewed publisher
 
+The deployed assessment uses Maester **3.0.0** with the broad built-in assessment and the configured connectors. See the [coverage and permission changes](docs/maester-300-pilot.md).
+
 ## Quickstart (recommended)
 
 After `azd init -t nathanmcnulty/azd-maester-containerappjob`, run from the template root:
@@ -18,7 +20,7 @@ After `azd init -t nathanmcnulty/azd-maester-containerappjob`, run from the temp
 
 ## Versioning and shared components
 
-This template uses the stable Maester module `2.3.0`. Shared azd hooks,
+This template uses the stable Maester module `3.0.0`. Shared azd hooks,
 permission setup, and the optional report web app are vendored from
 `nathanmcnulty/azd-reference` and recorded in `azd-components.lock.json`.
 
@@ -73,10 +75,10 @@ You can optionally enable additional data collection/connectivity for Maester by
 
 - Azure RBAC, Entra directory roles, Exchange assignments, and Microsoft Graph app-role assignments are separate authorities.
 - Some environments already have the required Microsoft Graph permissions consented and assigned. If Graph consent has not been completed previously, the deployment may require a **Global Administrator or Privileged Role Administrator**. See the selected profile and permission sections for solution-specific details.
-- Setup uses an administrator-bootstrapped tenant-owned public client and an explicitly selected operator account. It reuses a matching bound Graph session by default.
+- Setup uses [standard Microsoft Graph PowerShell sign-in](docs/operator-authentication.md).
 - Permission changes require review of a versioned plan: interactive approval defaults to No, and noninteractive application requires the exact approved plan hash. Failed or incomplete inventories stop setup before access changes.
 - Full is the new wizard default; No selects Minimal. Existing Extended settings retain their legacy role set. Mail and report-setting writes remain separate opt-in capabilities.
-- See [setup and consent migration](docs/setup-consent-migration.md) and [Maester 2.3.0 upgrade notes](docs/maester-230-upgrade.md).
+- See [setup and consent migration](docs/setup-consent-migration.md) and [Maester 3.0.0 runtime and approvals](docs/maester-300-pilot.md).
 - Toggling an option from `Yes` to `No` in a later `azd up` run is additive only and does **not** revoke prior assignments.
 - `azd down` checks ownership first and removes only exactly receipted external objects after Azure absence and a fresh cleanup approval.
 
@@ -117,7 +119,7 @@ Defaults:
 
 After Azure deletion, `scripts/Run-AzdPostDown.ps1` proves the bound group/runtime absent, previews the remaining exact external objects, and requires a new default-No confirmation or current plan hash before deletion. Unknown outcomes, foreign dependencies and unsupported restoration of shared changes block cleanup and retain the journal for retry. A generic `--force` does not approve either hook's plan.
 
-Preserve both `.azure/<env>/maester-*-ownership.json` receipts until cleanup is verified. The separately administrator-created setup client and access group remain external prerequisites. Deleting owned accounts removes their stored contents; owned ADO definition deletion also removes associated builds/history/artifacts. See [ownership and recovery limits](docs/owned-setup-cleanup.md) before teardown. Live before/after acceptance is still required.
+Preserve both `.azure/<env>/maester-*-ownership.json` receipts until cleanup is verified. The Graph SDK client and selected report access group are outside deployment ownership. Deleting owned accounts removes their stored contents; owned ADO definition deletion also removes associated builds/history/artifacts. See [ownership and recovery limits](docs/owned-setup-cleanup.md) before teardown. Live before/after acceptance is still required.
 
 ## Architecture
 
@@ -138,18 +140,9 @@ See [keyless delivery and migration gates](docs/keyless-runtime-migration.md). E
 
 [Reviewed custom test packages](docs/custom-test-packages.md) can be explicitly selected in a digest-pinned ACR image. Ordinary runs use the locked built-in suite.
 
-Configuration drift is disabled by default in this host. The runner excludes the
-locked Maester drift suite and clears `MAESTER_FOLDER_DRIFT` for ordinary runs,
-restoring its prior process value afterward even on failure. A manual operator
-can opt in with `-EnableApprovedDrift` and the complete explicit input/tenant/run
-binding arguments; the path uses private staging, exact drift/JUnit accounting,
-and staged-input cleanup before the existing private blob publication routes.
-Owned local reports are removed when the enabled run ends. An
-inherited environment variable cannot select unapproved baseline/current files.
-The first opt-in refuses configured mail and Web App destinations because their
-report audience and delivery boundaries remain unqualified. Native scheduled
-enablement, source transport, access, retention, rollback and second-host gates
-remain open under MCAJ-010. See [the qualification evidence](docs/drift-isolation.md).
+Configuration drift is off by default. An explicitly managed PowerShell run can select native `MT.1060` using fresh approvals for exact schema 2.0 baseline and current manifests. The run publishes only to the private archive. See the [approved drift input contract](docs/drift-input-contract.md).
+
+The opt-in [paired Caddy projection](docs/caddy-viewer-pilot.md) uses the Maester 3.0.0 content policy. The private Blob and authenticated App Service report paths use Maester 3.0.0.
 
 - Trigger mode defaults to `Manual`, which omits the scheduled trigger. Set `JOB_TRIGGER_TYPE=Schedule` in the selected azd environment only when the weekly schedule is intended. `infra/main.parameters.json` passes the setting to Bicep `jobTriggerType`; an unset value defaults to `Manual`. Only exact `Manual` and `Schedule` values are allowed. Manual mode emits `manualTriggerConfig` and omits `scheduleTriggerConfig` entirely. The trigger setting does not change identity or permissions. In Manual mode the postprovision hook performs setup but does not start validation by default. To opt into one postprovision validation, set `MAESTER_RUN_POSTPROVISION_VALIDATION=true` in the environment of that `azd provision` command; the setting is not persisted to the azd environment. Set `MAESTER_REQUIRE_NO_MAIL=true` for that command to pass the validator's pre-start guard, which refuses to start when the deployed job has `MAIL_RECIPIENT` configured. In Schedule mode, the hook retains its previous behavior and performs postprovision validation; `MAESTER_REQUIRE_NO_MAIL=true` still blocks that immediate validation before start when mail is configured, while the scheduled trigger itself remains independently capable of sending mail. Existing executions are not canceled by changing the trigger. Before native validation, verify the deployed job's trigger is `Manual` and no schedule configuration remains. Existing environments that intend to retain weekly executions must set `JOB_TRIGGER_TYPE=Schedule` before their next provision, because the new Manual default will otherwise replace the schedule. See the [Microsoft.App/jobs API contract](https://learn.microsoft.com/azure/templates/microsoft.app/2024-03-01/jobs).
 - Weekly schedule (Sunday midnight UTC) is available only when `JOB_TRIGGER_TYPE=Schedule` is explicitly selected. To change its time or frequency, edit the `cronExpression` in `infra/resources.bicep` (e.g. `'30 6 * * 1'` for Monday 6:30 UTC), then re-run `azd provision`.
@@ -216,3 +209,36 @@ validation boundaries](docs/assessment-evidence.md).
 See the [opt-in runtime-only smoke guide](docs/runtime-only-smoke.md) for fixture-only
 launchers, least-privilege checks and offline regression tests. This is not an
 assessment run or automatic deployment.
+
+## Local template upgrades
+
+From the initialized project's root, run the helper from a separate trusted
+Git checkout of the reviewed target release. Both version tags must be
+available in that checkout. Use versions that match the installed source and
+the approved target. An installation without a verified source tag needs manual
+review.
+
+```powershell
+../upstream/scripts/Update-Solution.ps1 -Source ../upstream -From v0.1.0 -To v0.1.1
+```
+
+Review the proposed changes and release notes before repeating with `-Apply`.
+The helper changes local source files and preserves azd environments and their
+ownership records under `.azure/`, reports, and GitHub workflows. Review [Owned setup and cleanup](docs/owned-setup-cleanup.md)
+before running any deployment or recovery operation.
+
+To prepare release metadata, use a full checkout of the exact approved tag
+and confirm that the version in `azure.yaml` matches the tag. Set `NOTES`
+to the release and migration guidance. Select `routine`, `permissions`,
+`configuration`, `both`, or `review` when uncertain. Review host-specific
+settings when selecting the impact, including settings outside the main Bicep
+files. Generate the asset for the existing release process.
+
+```powershell
+$env:NOTES = '<release and migration guidance>'
+python3 scripts/solution_release.py 0.1.1 (git rev-parse HEAD) review > azd-solution-update.json
+```
+
+Attach the asset to the approved release for that same tag. The generator
+describes only the previous stable tag, when one exists. It does not publish a
+release or grant approval for deployment.

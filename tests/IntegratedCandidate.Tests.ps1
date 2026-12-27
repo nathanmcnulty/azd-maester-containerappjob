@@ -38,7 +38,7 @@ Describe 'Integrated validation candidate' {
     $parameters = @($ast.ParamBlock.Parameters.Name.VariablePath.UserPath)
     $parameters | Should -Contain 'ValidateRuntimeOnly'
     $parameters | Should -Contain 'EnableApprovedDrift'
-    @($parameters | Where-Object { $_ -like 'Drift*' }).Count | Should -Be 8
+    @($parameters | Where-Object { $_ -like 'Drift*' }).Count | Should -Be 9
     $enable = $ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -eq 'EnableApprovedDrift' }
     $enable.DefaultValue | Should -BeNullOrEmpty
     $source = $ast.Extent.Text

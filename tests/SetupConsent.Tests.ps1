@@ -9,6 +9,8 @@ BeforeAll {
 Describe 'Reviewed deployment setup access (offline)' {
   BeforeAll {
     InModuleScope Maester-SetupConsent {
+      function script:Get-MaesterGraphSetupAccount { param($TenantId) $env:MAESTER_SETUP_ACCOUNT }
+      function script:Get-MaesterGraphSetupClientId { param($TenantId) '99999999-9999-4999-8999-999999999999' }
       function script:Invoke-GraphRestRequest { }
       function script:Get-ServicePrincipal { }
       function script:Get-ManagementRoleAssignment { }
@@ -624,6 +626,7 @@ else { $plan }
       return @{StatusCode=404;Value=$null}
     }
     Mock Assert-GraphAccess -ModuleName Maester-PreDownCleanup { }
+    Mock Get-MaesterGraphSetupClientId -ModuleName Maester-PreDownCleanup { '14d82eec-204b-4c2f-b7e8-296a70dab67e' }
     Mock Invoke-MaesterCleanupGraphRequest -ModuleName Maester-PreDownCleanup {
       param($Binding,$Method,$Path)
       $s=$global:setupCleanupFixture
@@ -700,7 +703,7 @@ Describe 'Consumer setup entrypoint contract' {
     [regex]::Matches($setup, 'Assert-GraphAccess -TenantId').Count | Should -Be 1
     $setup | Should -Match 'Get-MaesterSetupScopes -IncludeTeams:\$IncludeTeams -IncludeWebApp:\$includeWebApp'
     $setup | Should -Not -Match 'Invoke-MgGraphRequest|Connect-MgGraphSilent|Directory.AccessAsUser.All'
-    $setup | Should -Match '-ClientId \$env:MAESTER_SETUP_CLIENT_ID -ExpectedAccount \$env:MAESTER_SETUP_ACCOUNT'
+    $setup | Should -Not -Match 'MAESTER_SETUP_CLIENT_ID|Assert-GraphAccess[^\r\n]*-ClientId'
     $setup | Should -Match 'AllowContextReplacement:\$AllowGraphContextReplacement'
   }
   It 'supports Full Minimal and legacy Extended without remapping legacy values' {

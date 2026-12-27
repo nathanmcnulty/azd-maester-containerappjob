@@ -121,7 +121,7 @@ try {
         $owner = [guid]::NewGuid().ToString('N')
         $deploymentName = "maester-viewer-$owner"
         Add-ViewerStageEvent ([ordered]@{
-            kind = 'Binding'; subscriptionId = $SubscriptionId.ToString(); tenantId = $TenantId.ToString()
+            kind = 'Binding'; contentPolicy = 'maester-viewer-content-v3'; subscriptionId = $SubscriptionId.ToString(); tenantId = $TenantId.ToString()
             storageId = $storagePath; projectionId = $projectionPath; marker = $owner; deploymentName = $deploymentName
             parameters = $intendedParameters
         })
@@ -170,6 +170,7 @@ try {
     $containerWasCreated = (Test-ViewerScalarEqual $containerReceipt.statusCode 201) -and (Test-ViewerScalarEqual $containerReceipt.ownership 'Created')
     $containerWasAdopted = (Test-ViewerScalarEqual $containerReceipt.statusCode 409) -and (Test-ViewerScalarEqual $containerReceipt.ownership 'Adopted')
     if (-not (Test-ViewerScalarEqual $binding.kind 'Binding') -or
+        -not (Test-ViewerScalarEqual $binding.contentPolicy 'maester-viewer-content-v3') -or
         -not (Test-ViewerScalarEqual $containerReceipt.kind 'ProjectionContainer') -or
         -not (Test-ViewerScalarEqual $binding.subscriptionId $SubscriptionId.ToString()) -or
         -not (Test-ViewerScalarEqual $binding.tenantId $TenantId.ToString()) -or

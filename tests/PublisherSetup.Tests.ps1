@@ -70,6 +70,7 @@ Describe 'Setup publishes runtime files through the real target-guarded publishe
     # Keep the real modules loaded so their transport mocks survive entrypoint imports.
     Mock Import-Module {} -ParameterFilter { $Name -like '*Maester-SetupHelpers.psm1' -or $Name -like '*Maester-RuntimeFiles.psm1' -or $Name -like '*Maester-ConsentPlan.psm1' -or $Name -like '*Maester-SetupConsent.psm1' -or $Name -like '*Maester-OwnershipJournal.psm1' -or $Name -like '*Maester-InfrastructureOwnership.psm1' -or $Name -like '*Maester-KeylessMigration.psm1' }
     Mock Assert-GraphAccess {}
+    Mock Get-MaesterGraphSetupClientId { '14d82eec-204b-4c2f-b7e8-296a70dab67e' }
     Mock Invoke-GraphRestRequest {
       if ($Method -ne 'GET') { throw 'Unexpected Graph write' }
       if ($Uri -like '*/me?*') { return $null }

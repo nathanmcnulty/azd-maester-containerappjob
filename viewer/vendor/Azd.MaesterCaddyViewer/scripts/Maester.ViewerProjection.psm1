@@ -48,8 +48,9 @@ function ConvertFrom-MaesterProjectionDocument {
   try {
     $text = [Text.UTF8Encoding]::new($false, $true).GetString($Bytes)
     $value = $text | ConvertFrom-Json -Depth 8 -DateKind String -ErrorAction Stop
-    Assert-MaesterProjectionPropertySet $value @('schemaVersion','tenantId','environment','runId','generation',$(if ($Kind -eq 'pointer') {'manifest'} else {'html'}))
-    if ($value.schemaVersion -isnot [string] -or $value.schemaVersion -cne '1.0' -or
+    Assert-MaesterProjectionPropertySet $value @('schemaVersion','contentPolicy','tenantId','environment','runId','generation',$(if ($Kind -eq 'pointer') {'manifest'} else {'html'}))
+    if ($value.schemaVersion -isnot [string] -or $value.schemaVersion -cne '2.0' -or
+        $value.contentPolicy -isnot [string] -or $value.contentPolicy -cne 'maester-viewer-content-v3' -or
         $value.tenantId -isnot [string] -or $value.environment -isnot [string] -or $value.runId -isnot [string] -or
         $value.generation -isnot [string] -or $value.generation -cnotmatch '\A[0-9]{20}\z') { throw 'invalid' }
     $ticks = [long]0
@@ -119,13 +120,13 @@ function Publish-MaesterViewerProjection {
   $manifestKey = "runs/$RunId/manifest.json"
   $htmlHash = Get-MaesterProjectionHash $HtmlBytes
   $manifest = [ordered]@{
-    schemaVersion='1.0'; tenantId=$TenantId; environment=$Environment; runId=$RunId; generation=$generation
+    schemaVersion='2.0'; contentPolicy='maester-viewer-content-v3'; tenantId=$TenantId; environment=$Environment; runId=$RunId; generation=$generation
     html=[ordered]@{ key=$htmlKey; length=[long]$HtmlBytes.Length; sha256=$htmlHash }
   }
   $manifestBytes = ConvertTo-MaesterProjectionJson $manifest
   if ($manifestBytes.Length -gt $script:ManifestMaximumBytes) { throw 'Projection manifest is invalid.' }
   $pointer = [ordered]@{
-    schemaVersion='1.0'; tenantId=$TenantId; environment=$Environment; runId=$RunId; generation=$generation
+    schemaVersion='2.0'; contentPolicy='maester-viewer-content-v3'; tenantId=$TenantId; environment=$Environment; runId=$RunId; generation=$generation
     manifest=[ordered]@{ key=$manifestKey; length=[long]$manifestBytes.Length; sha256=(Get-MaesterProjectionHash $manifestBytes) }
   }
   $pointerBytes = ConvertTo-MaesterProjectionJson $pointer

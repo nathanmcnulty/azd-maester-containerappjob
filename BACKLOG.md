@@ -1,7 +1,10 @@
-# Backlog
+# Work tracking
 
-Use [the task list](docs/backlog.md) and its [canonical JSON](docs/backlog.json).
+Use [GitHub Issues](https://github.com/nathanmcnulty/azd-maester-containerappjob/issues) to track work.
 
-The Markdown view is generated. Edit the JSON, then regenerate the view using the reference tooling. Existing TODO, roadmap and execution files retain design and historical evidence; their remaining work is reconciled through this backlog.
+## Existing issues
 
-Before claiming work, read applicable instructions, check current source, active worktree owners and dependencies. `proposed` is an idea awaiting selection; `ready` is bounded local work. A backlog status never authorizes live deployment, tenant writes, delivery, publication, merges, cleanup or required-check changes.
+- **MCAJ-002** — Qualify Container Apps Job execution and optional report-webapp lifecycle. [#40](https://github.com/nathanmcnulty/azd-maester-containerappjob/issues/40)
+- **MCAJ-007** — Implement optional Caddy Container App report viewer. [#42](https://github.com/nathanmcnulty/azd-maester-containerappjob/issues/42) · [#45](https://github.com/nathanmcnulty/azd-maester-containerappjob/issues/45)
+- **MCAJ-008** — Implement optional Static Web Apps Standard report viewer. [#46](https://github.com/nathanmcnulty/azd-maester-containerappjob/issues/46) · [azd-maester#4](https://github.com/nathanmcnulty/azd-maester/issues/4)
+- **MCAJ-010** — Implement approved data-only configuration drift inputs. [#44](https://github.com/nathanmcnulty/azd-maester-containerappjob/issues/44)

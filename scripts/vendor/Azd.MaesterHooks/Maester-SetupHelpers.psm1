@@ -253,6 +253,7 @@ function Get-AzCliAccessToken {
 # The setup identity is never used by a hosted runner. Its complete delegated
 # scope union is chosen before connection; no helper silently requests more access.
 $script:MaesterGraphSession = $null
+$script:MaesterGraphClientId = $null
 
 function Get-MaesterSetupScopes {
   [CmdletBinding()]
@@ -276,79 +277,89 @@ function Import-MaesterGraphCoordinator {
   Import-Module $modulePath -ErrorAction Stop
 }
 
+function Resolve-MaesterSetupAccount {
+  [CmdletBinding()]
+  param(
+    [Parameter(Mandatory)][string]$TenantId,
+    [string]$ExpectedAccount = $env:MAESTER_SETUP_ACCOUNT,
+    [string]$SubscriptionId = $env:AZURE_SUBSCRIPTION_ID
+  )
+
+  if (-not [string]::IsNullOrWhiteSpace($ExpectedAccount)) {
+    $account = $ExpectedAccount.Trim()
+    if ($account -notmatch '^[^@\s]+@[^@\s]+$') { throw 'MAESTER_SETUP_ACCOUNT must be a user principal name.' }
+    return $account
+  }
+
+  $arguments = @('account', 'show', '--output', 'json', '--only-show-errors')
+  if ($SubscriptionId) { $arguments += @('--subscription', $SubscriptionId) }
+  $json = & az @arguments 2>$null
+  if ($LASTEXITCODE -ne 0 -or -not $json) {
+    throw "Sign in to Azure CLI as a user in tenant '$TenantId', or set MAESTER_SETUP_ACCOUNT to the selected operator UPN."
+  }
+  $selected = ($json -join "`n") | ConvertFrom-Json -AsHashtable -NoEnumerate -ErrorAction Stop
+  if ($selected -isnot [Collections.IDictionary] -or $selected['tenantId'] -ine $TenantId -or
+      ($SubscriptionId -and $selected['id'] -ine $SubscriptionId) -or
+      $selected['user'] -isnot [Collections.IDictionary] -or $selected['user']['type'] -ine 'user' -or
+      $selected['user']['name'] -isnot [string] -or $selected['user']['name'] -notmatch '^[^@\s]+@[^@\s]+$') {
+    throw 'The selected Azure CLI tenant, subscription or user could not be verified. Select a user account or set MAESTER_SETUP_ACCOUNT explicitly.'
+  }
+  return [string]$selected['user']['name']
+}
+
 function Assert-GraphAccess {
   [CmdletBinding()]
   param(
     [Parameter(Mandatory)][string]$TenantId,
     [string[]]$Scopes = @('Application.Read.All', 'AppRoleAssignment.ReadWrite.All', 'Directory.Read.All'),
-    [string]$ClientId = $env:MAESTER_SETUP_CLIENT_ID,
     [string]$ExpectedAccount = $env:MAESTER_SETUP_ACCOUNT,
+    [string]$SubscriptionId = $env:AZURE_SUBSCRIPTION_ID,
     [switch]$AllowInteractive,
     [switch]$AllowContextReplacement
   )
 
   $script:MaesterGraphSession = $null
+  $script:MaesterGraphClientId = $null
   $tenantGuid = [guid]::Empty
-  $clientGuid = [guid]::Empty
-  if (-not [guid]::TryParse($TenantId, [ref]$tenantGuid) -or $tenantGuid -eq [guid]::Empty -or
-      -not [guid]::TryParse($ClientId, [ref]$clientGuid) -or $clientGuid -eq [guid]::Empty -or
-      $clientGuid -eq [guid]'14d82eec-204b-4c2f-b7e8-296a70dab67e' -or
-      $ExpectedAccount -notmatch '^[^@\s]+@[^@\s]+$') {
-    throw 'Provide the selected tenant, tenant-owned MAESTER_SETUP_CLIENT_ID and explicit MAESTER_SETUP_ACCOUNT UPN. Complete authorized administrator bootstrap first; the setup client cannot create or consent itself.'
+  if (-not [guid]::TryParse($TenantId, [ref]$tenantGuid) -or $tenantGuid -eq [guid]::Empty) {
+    throw 'Provide the selected Microsoft Graph tenant.'
   }
+  $account = Resolve-MaesterSetupAccount -TenantId $TenantId -SubscriptionId $SubscriptionId -ExpectedAccount $ExpectedAccount
   Import-MaesterGraphCoordinator
   $requiredScopes = @(Resolve-AzdGraphScopeSet -Scope $Scopes)
+  $context = Get-MgContext
+  $contextScope = if ($context -and [string]$context.PSObject.Properties['ContextScope']?.Value -ieq 'Process') { 'Process' } else { 'CurrentUser' }
   $connection = @{
     TenantId = $tenantGuid
-    ExpectedClientId = $clientGuid
-    ExpectedAccount = $ExpectedAccount
+    ExpectedAccount = $account
     Environment = 'Global'
-    ContextScope = 'Process'
-    Scopes = $requiredScopes
-    ProbeUri = '/v1.0/organization?$select=id&$top=1'
-    AllowInteractive = $AllowInteractive
-    AllowContextReplacement = $AllowContextReplacement
-  }
-  $null = Connect-AzdGraphSession @connection
-
-  # A custom client id alone is insufficient: reject an app owned by another
-  # tenant or an application that is not configured as a single-tenant public client.
-  $servicePrincipals = Invoke-MgGraphRequest -Method GET -Uri "/v1.0/servicePrincipals?`$filter=appId eq '$clientGuid'&`$select=id,appId,appOwnerOrganizationId" -OutputType PSObject -ErrorAction Stop
-  $applications = Invoke-MgGraphRequest -Method GET -Uri "/v1.0/applications?`$filter=appId eq '$clientGuid'&`$select=id,appId,signInAudience,isFallbackPublicClient,publicClient" -OutputType PSObject -ErrorAction Stop
-  if (@($servicePrincipals.value).Count -ne 1 -or @($applications.value).Count -ne 1 -or
-      ($servicePrincipals.PSObject.Properties['@odata.nextLink'] -and $servicePrincipals.'@odata.nextLink') -or
-      ($applications.PSObject.Properties['@odata.nextLink'] -and $applications.'@odata.nextLink') -or
-      [string]$servicePrincipals.value[0].appId -ine $clientGuid.ToString() -or
-      [string]$servicePrincipals.value[0].appOwnerOrganizationId -ine $tenantGuid.ToString() -or
-      [string]$applications.value[0].appId -ine $clientGuid.ToString() -or
-      [string]$applications.value[0].signInAudience -cne 'AzureADMyOrg' -or
-      'http://localhost' -notin @($applications.value[0].publicClient.redirectUris)) {
-    throw 'The selected setup client must be a tenant-owned, single-tenant public client with the localhost redirect URI. Ask an authorized administrator to complete bootstrap.'
-  }
-  $script:MaesterGraphSession = @{
-    TenantId = $tenantGuid
-    ExpectedClientId = $clientGuid
-    ExpectedAccount = $ExpectedAccount
-    Environment = 'Global'
-    ContextScope = 'Process'
+    ContextScope = $contextScope
     Scopes = $requiredScopes
     ProbeUri = '/v1.0/organization?$select=id&$top=1'
   }
+  $verified = Connect-AzdGraphSession @connection -AllowInteractive:$AllowInteractive -AllowContextReplacement:$AllowContextReplacement
+  $script:MaesterGraphSession = $connection
+  $script:MaesterGraphClientId = $verified.clientId
 }
 
 function Test-MaesterGraphSession {
   [CmdletBinding()]
-  param([Parameter(Mandatory)][string]$TenantId)
+  param([Parameter(Mandatory)][string]$TenantId, [switch]$CommonPlanner)
   return $null -ne $script:MaesterGraphSession -and $TenantId -ieq $script:MaesterGraphSession.TenantId.ToString()
 }
 
 function Get-MaesterGraphSetupClientId {
   [CmdletBinding()]
   param([Parameter(Mandatory)][string]$TenantId)
-  if (-not (Test-MaesterGraphSession -TenantId $TenantId)) {
-    throw 'The selected tenant must have a verified setup session before identifying its setup client.'
-  }
-  return $script:MaesterGraphSession.ExpectedClientId.ToString()
+  if (-not (Test-MaesterGraphSession -TenantId $TenantId)) { throw 'A verified Graph setup session is required.' }
+  return $script:MaesterGraphClientId
+}
+
+function Get-MaesterGraphSetupAccount {
+  [CmdletBinding()]
+  param([Parameter(Mandatory)][string]$TenantId)
+  if (-not (Test-MaesterGraphSession -TenantId $TenantId)) { throw 'A verified Graph setup session is required.' }
+  return $script:MaesterGraphSession.ExpectedAccount
 }
 
 function Invoke-GraphRestRequest {
@@ -390,10 +401,9 @@ function Connect-MgGraphSilent {
   param(
     [Parameter(Mandatory)][string]$TenantId,
     [string[]]$Scopes = @('Application.Read.All', 'AppRoleAssignment.ReadWrite.All', 'Directory.Read.All'),
-    [string]$ClientId = $env:MAESTER_SETUP_CLIENT_ID,
     [string]$ExpectedAccount = $env:MAESTER_SETUP_ACCOUNT
   )
-  Assert-GraphAccess -TenantId $TenantId -Scopes $Scopes -ClientId $ClientId -ExpectedAccount $ExpectedAccount
+  Assert-GraphAccess -TenantId $TenantId -Scopes $Scopes -ExpectedAccount $ExpectedAccount
 }
 
 function Connect-ExchangeOnlineSilent {

@@ -1,6 +1,6 @@
 # Reviewed custom test packages
 
-The Container App Job uses locked Maester 2.3.0 and Pester 6.2.0 on Linux x64 with PowerShell 7.6.6. Ordinary ACR and non-ACR launches run the built-in assessment and ignore ambient package files and environment variables. This local package flow follows the [merged Core design](https://github.com/nathanmcnulty/azd-maester/blob/829bdd736c28cba702be6c750246e211ee78f2ee/docs/custom-tests-design.md). [Container issue #41](https://github.com/nathanmcnulty/azd-maester-containerappjob/issues/41)
+The Container App Job uses locked Maester 3.0.0 and Pester 6.3.0 on Linux x64 with PowerShell 7.6.6. Ordinary ACR and non-ACR launches run the built-in assessment and ignore ambient package files and environment variables. This local package flow follows the [merged Core design](https://github.com/nathanmcnulty/azd-maester/blob/829bdd736c28cba702be6c750246e211ee78f2ee/docs/custom-tests-design.md). [Container issue #41](https://github.com/nathanmcnulty/azd-maester-containerappjob/issues/41)
 
 Custom tests and their helpers run as trusted PowerShell with the job's managed identity and process privileges. A hash identifies reviewed bytes. Review every script and Markdown dependency, the exact source commit, service permissions, and the report data the package can emit before approving that hash.
 
@@ -30,9 +30,9 @@ $options = @{
 $built = New-MaesterCustomPackage @options
 ```
 
-The builder records the supplied repository and immutable revision. The reviewer verifies that the selected files match that revision. The two output files are `manifest.json` and `package.zip`. The manifest binds the host kind, tenant, subscription, source, runtime versions, archive hash and length, and a closed inventory of file hashes, lengths, and test IDs. Limits are 128 KiB for the manifest, 8 MiB for the ZIP, 16 MiB for extracted bytes, 1 MiB per file, and 128 each for files and test IDs.
+The builder records the supplied repository and immutable revision. The reviewer verifies that the selected files match that revision. The two output files are `manifest.json` and `package.zip`. The manifest uses schema 2 and binds the host kind, tenant, subscription, source, runtime versions, archive hash and length, and a closed inventory of file hashes, lengths, and test IDs. Limits are 128 KiB for the manifest, 8 MiB for the ZIP, 16 MiB for extracted bytes, 1 MiB per file, and 128 each for files and test IDs.
 
-Record the package's service permission needs in `PermissionRequirements` and unresolved requirements in `PermissionGaps`. Any unresolved gap prevents staging and execution. This metadata triggers no grants or permission discovery.
+Record the package's service permission needs in `PermissionRequirements` and unresolved requirements in `PermissionGaps`. Any unresolved gap prevents staging and execution. This metadata triggers no grants or permission discovery. Rebuild and obtain fresh approval with Maester 3.0.0 and Pester 6.3.0. Only Pester-format custom cases are accepted.
 
 Verify with the separately approved manifest SHA-256. Keep the approved digest separate from the package directory. Recomputing it from an incoming manifest and trusting that value would let the package approve itself.
 
@@ -61,8 +61,8 @@ An explicitly managed local invocation can use `-EnableCustomTests -CustomPackag
 
 ## Assessment and rollback
 
-The runner copies the locked built-in suite using its existing What-If preparation and adds verified files beside the locked members of `Custom/` in a private directory. It rejects overlapping file paths and test IDs. It rechecks the composite and passes one path to Maester. Runtime failures and unexpected, missing, or duplicate custom results block report publication. Ordinary assertion failures remain findings. The private run directory is cleaned up on success and failure.
+The runner stages the approved files under `Custom/` in a private directory and invokes them alongside the locked built-in catalog. It validates that each custom result is a Pester row with an exact approved ID and source file. A separate raw NUnit3 witness detects Pester discovery failures. Runtime failures and unexpected, missing, or duplicate custom results block report publication. Ordinary assertion failures remain findings. The private run directory is cleaned up on success and failure.
 
 The private execution receipt adds `CustomTests` with source and package identity, manifest and archive SHA-256, a target fingerprint, discovered IDs and states, and the IDs and count with states other than Skipped or NotRun. The manifest hash commits to the file inventory. The existing report and publication evidence stays in its existing fields. The baseline receipt checker continues to accept baseline receipts only.
 
-Rollback selects a previously approved image digest and matching manifest hash, or restores the baseline image and command. It needs no changes to report history, Blob ownership, schedules, or permissions. Offline validation exercises inert code. Running a real package remains a separate approval for the exact package and deployment target.
+Rollback selects a verified Maester 3.0.0 image digest and approved schema 2 manifest hash, or restores the 3.0.0 baseline image and command. It needs no changes to report history, Blob ownership, schedules, or permissions. Offline validation exercises inert code. Running a real package remains a separate approval for the exact package and deployment target.

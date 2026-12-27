@@ -34,8 +34,8 @@ copied from another environment or edited to manufacture ownership.
   ARM/Graph tokens, storage keys, connection strings, or unrestricted provider
   response/configuration objects.
 
-The setup client is a separately administered prerequisite. The selected report
-security group is also pre-existing. Neither is deployment-owned. Reused Easy
+Microsoft Graph Command Line Tools and the selected pre-existing report
+security group are outside deployment ownership. Reused Easy
 Auth applications and service principals remain distinct from new objects
 created by this deployment.
 
@@ -107,4 +107,4 @@ physical data erasure beyond the provider's retention behavior.
 
 ## Dedicated-object boundary
 
-Deployment-owned applications, identities and Azure DevOps objects must remain dedicated throughout their lifetime. Do not repurpose, share or concurrently edit them. Cleanup checks the reviewed configuration fields and dependencies; it does not inventory every possible application property or downstream reference and cannot guarantee detection of arbitrary later reuse. The separately administered setup client remains outside this ownership boundary.
+Deployment-owned applications, identities and Azure DevOps objects must remain dedicated throughout their lifetime. Do not repurpose, share or concurrently edit them. Cleanup checks the reviewed configuration fields and dependencies; it does not inventory every possible application property or downstream reference and cannot guarantee detection of arbitrary later reuse. The Microsoft Graph Command Line Tools client and any historical operator setup client remain outside this ownership boundary.

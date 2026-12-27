@@ -58,6 +58,7 @@ $cleanup = Import-Module ./scripts/vendor/Azd.MaesterHooks/Maester-PreDownCleanu
 & $cleanup {
   $script:graphFixture = [scriptblock]::Create((Get-Content ./graph.mock -Raw))
   function script:Assert-GraphAccess { Set-Content ./mock-graph-auth 'called' }
+  function script:Get-MaesterGraphSetupClientId { '14d82eec-204b-4c2f-b7e8-296a70dab67e' }
   function script:Get-AzCliAccessToken {
     param($Resource,$SubscriptionId,$TenantId)
     $s = $global:ManagedDownState
@@ -196,6 +197,7 @@ Describe 'Actual managed azd down wrappers (offline)' {
       @{StatusCode=404;Value=$null}
     }
     Mock Assert-GraphAccess -ModuleName Maester-PreDownCleanup { $global:ManagedDownState.AuthChecks++ }
+    Mock Get-MaesterGraphSetupClientId -ModuleName Maester-PreDownCleanup { '14d82eec-204b-4c2f-b7e8-296a70dab67e' }
     Mock Invoke-MaesterCleanupGraphRequest -ModuleName Maester-PreDownCleanup $cleanupGraphFixture
     Mock Test-MaesterCleanupCanPrompt -ModuleName Maester-PreDownCleanup { $true }
     Mock Read-Host -ModuleName Maester-PreDownCleanup { '' }

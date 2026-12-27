@@ -206,10 +206,11 @@ if ($InteractiveConsent -and -not $AllowInteractiveGraphLogin) {
   if ($env:CI -eq 'true' -or $env:AZD_NON_INTERACTIVE -eq 'true' -or [Console]::IsInputRedirected) {
     throw 'Interactive setup is unavailable. Generate a plan with an existing session, then pass -Apply -ApprovedPlanHash.'
   }
-  $answer = Read-Host "Allow normal browser sign-in if needed for setup account '$env:MAESTER_SETUP_ACCOUNT' and tenant '$TenantId'? [y/N]"
+  $answer = Read-Host "Allow normal browser sign-in if needed for the selected setup account and tenant '$TenantId'? [y/N]"
   $AllowInteractiveGraphLogin = $answer -match '^(?i:y|yes)$'
 }
-Assert-GraphAccess -TenantId $TenantId -ClientId $env:MAESTER_SETUP_CLIENT_ID -ExpectedAccount $env:MAESTER_SETUP_ACCOUNT `
+$setupAccount = if ($env:MAESTER_SETUP_ACCOUNT) { $env:MAESTER_SETUP_ACCOUNT } else { [string]$deploymentValues['MAESTER_SETUP_ACCOUNT'] }
+Assert-GraphAccess -TenantId $TenantId -SubscriptionId $SubscriptionId -ExpectedAccount $setupAccount `
   -Scopes (Get-MaesterSetupScopes -IncludeTeams:$IncludeTeams -IncludeWebApp:$includeWebApp) `
   -AllowInteractive:$AllowInteractiveGraphLogin -AllowContextReplacement:$AllowGraphContextReplacement
 
@@ -251,7 +252,7 @@ Import-Module (Join-Path $PSScriptRoot 'vendor/Azd.MaesterHooks/Maester-Ownershi
 $ownershipBinding = @{
   environmentName = $EnvironmentName; tenantId = $TenantId.ToLowerInvariant(); subscriptionId = $SubscriptionId.ToLowerInvariant()
   solutionName = 'container-app-job'; resourceGroupId = "/subscriptions/$SubscriptionId/resourceGroups/$resolvedResourceGroupName"
-  setupClientId = $env:MAESTER_SETUP_CLIENT_ID.ToLowerInvariant()
+  setupClientId = Get-MaesterGraphSetupClientId -TenantId $TenantId
   runtimeResourceId = [string]$containerAppJob.id; runtimePrincipalId = $principalId.ToLowerInvariant()
 }
 $ownershipSession = Open-MaesterOwnershipJournal -ProjectRoot $projectRoot -Binding $ownershipBinding

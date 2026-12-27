@@ -1,11 +1,11 @@
 #Requires -Version 7.6
-#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '6.2.0' }
+#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '6.3.0' }
 
 Describe 'Staged viewer authentication ARM contract' {
   BeforeAll {
     if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'Viewer auth tests require PowerShell 7.6 or later.' }
     $pesterVersion = (Get-Module Pester).Version
-    if ($pesterVersion -ne [version]'6.2.0') { throw "Viewer auth tests require exact Pester 6.2.0; loaded $pesterVersion." }
+    if ($pesterVersion -ne [version]'6.3.0') { throw "Viewer auth tests require exact Pester 6.3.0; loaded $pesterVersion." }
 
     $script:repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
     $script:module = Join-Path $script:repo 'viewer/vendor/Azd.MaesterCaddyViewer/infra/modules/maester-viewer-auth.bicep'
