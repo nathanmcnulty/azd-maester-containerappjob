@@ -3,16 +3,16 @@ Describe 'Canonical target guard provenance' {
   It 'pins the reviewed maintenance revision and exact vendored bytes' {
     $lock = Get-Content (Join-Path $root 'azd-components.lock.json') -Raw | ConvertFrom-Json
     $component = $lock.components | Where-Object id -eq 'maester-azd-hooks'
-    $component.version | Should -BeExactly '3.1.2-source.postdown231.20261222'
-    $component.sourceRevision | Should -BeExactly '8858fe0e11711b09ed4ccb3dacf4adade7d59aa1'
+    $component.version | Should -BeExactly '3.2.0'
+    $component.sourceRevision | Should -BeExactly '7165cf937b625eefc4a48a9091baf56c8b820dae'
     $component.files.Count | Should -Be 13
     foreach ($file in $component.files) {
       (Get-FileHash -LiteralPath (Join-Path $root $file.target) -Algorithm SHA256).Hash.ToLowerInvariant() | Should -BeExactly $file.sha256
     }
     $coordinator = @($lock.components | Where-Object id -eq 'graph-delegated-authentication')
     $coordinator.Count | Should -Be 1
-    $coordinator[0].version | Should -BeExactly '1.2.0'
-    $coordinator[0].sourceRevision | Should -BeExactly '7a9acb61881b9be057f17e8c39d97ca9f68c0679'
+    $coordinator[0].version | Should -BeExactly '1.3.0'
+    $coordinator[0].sourceRevision | Should -BeExactly 'a62e59c6d1e0bd519f8c2c9e82c2aa76fa70d345'
     $coordinator[0].files.Count | Should -Be 2
     foreach ($file in $coordinator[0].files) {
       (Get-FileHash -LiteralPath (Join-Path $root $file.target) -Algorithm SHA256).Hash.ToLowerInvariant() | Should -BeExactly $file.sha256

@@ -99,7 +99,7 @@ function Get-MaesterSetupAccessPlan {
   $inventory['principal'] = [ordered]@{ id = $principal.id; appId = $principal.appId; displayName = $principal.displayName }
 
   $user = Invoke-GraphRestRequest -Method GET -Uri 'https://graph.microsoft.com/v1.0/me?$select=id,userPrincipalName'
-  if (-not $user.id -or $user.userPrincipalName -ine $env:MAESTER_SETUP_ACCOUNT) {
+  if (-not $user.id -or $user.userPrincipalName -ine (Get-MaesterGraphSetupAccount -TenantId $TenantId)) {
     throw 'Storage reader access requires the explicitly selected setup account.'
   }
   $inventory['operator'] = [ordered]@{ id = $user.id; userPrincipalName = $user.userPrincipalName }
@@ -285,7 +285,7 @@ function Get-MaesterSetupAccessPlan {
   }
   $details = @{
     subscriptionId = $SubscriptionId; resourceId = $ResourceId; storageAccountId = $StorageAccount.id
-    setupClientId = $env:MAESTER_SETUP_CLIENT_ID; setupAccount = $env:MAESTER_SETUP_ACCOUNT
+    setupClientId = (Get-MaesterGraphSetupClientId -TenantId $TenantId); setupAccount = (Get-MaesterGraphSetupAccount -TenantId $TenantId)
     graphPlanHash = $graphPlan.planHash; graphPlan = $graphPlan
     includeExchange = [bool]$IncludeExchange; includeTeams = [bool]$IncludeTeams; includeAzure = [bool]$IncludeAzure
     includeACR = [bool]$IncludeACR; includeMailSend = $IncludeMailSend; includeReportSettingsWrite = $IncludeReportSettingsWrite
