@@ -96,7 +96,7 @@
       "id": "maester-caddy-viewer",
       "version": "2.0.0",
       "sourceRepository": "https://github.com/nathanmcnulty/azd-reference",
-      "sourceRevision": "c97f36fc1cc2acfd613d6ba550ce79dfb108c41e",
+      "sourceRevision": "97adb207ac9dfc3410223e1815f018847daa2138",
       "files": [
         {
           "source": "components/viewer/maester-caddy-viewer/prototype-sources.json",
