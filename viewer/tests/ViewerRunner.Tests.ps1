@@ -44,8 +44,10 @@ Describe 'Container Apps Job Caddy projection provenance' {
     $lock = Get-Content -LiteralPath (Join-Path $root 'azd-components.lock.json') -Raw | ConvertFrom-Json
     $component = $lock.components | Where-Object id -EQ 'maester-caddy-viewer'
 
-    # The upstream digest is for Maester.ViewerProjection.psm1 at the locked Reference commit.
-    $component.sourceRevision | Should -BeExactly 'b7c8e448022b86f6dc85376e4e2b03a57f3dfcb2'
+    # The upstream digest records the original schema 1 projection. The current lock pins schema 2.
+    $component.sourceRevision | Should -BeExactly 'c97f36fc1cc2acfd613d6ba550ce79dfb108c41e'
+    $component.version | Should -BeExactly '2.0.0'
+    $ledger.componentVersion | Should -BeExactly $component.version
     $ledger.projectionEvidence.path | Should -BeExactly 'scripts/Maester.ViewerProjection.psm1'
     $ledger.projectionEvidence.upstreamComponentSha256 |
       Should -BeExactly '3a3bb89699a378cdc6061062ae36b2f5fff89a58553bb94f4d58d533fa244011'
