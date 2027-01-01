@@ -12,7 +12,7 @@ Describe 'Canonical target guard provenance' {
     $coordinator = @($lock.components | Where-Object id -eq 'graph-delegated-authentication')
     $coordinator.Count | Should -Be 1
     $coordinator[0].version | Should -BeExactly '1.3.0'
-    $coordinator[0].sourceRevision | Should -BeExactly 'a62e59c6d1e0bd519f8c2c9e82c2aa76fa70d345'
+    $coordinator[0].sourceRevision | Should -BeExactly '40013324a7025303a1520da5bef07761f4329caf'
     $coordinator[0].files.Count | Should -Be 2
     foreach ($file in $coordinator[0].files) {
       (Get-FileHash -LiteralPath (Join-Path $root $file.target) -Algorithm SHA256).Hash.ToLowerInvariant() | Should -BeExactly $file.sha256

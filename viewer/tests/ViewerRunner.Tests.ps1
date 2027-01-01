@@ -45,7 +45,7 @@ Describe 'Container Apps Job Caddy projection provenance' {
     $component = $lock.components | Where-Object id -EQ 'maester-caddy-viewer'
 
     # The upstream digest records the original schema 1 projection. The current lock pins schema 2.
-    $component.sourceRevision | Should -BeExactly '97adb207ac9dfc3410223e1815f018847daa2138'
+    $component.sourceRevision | Should -BeExactly '8ad18001486bb4bb4eb96de73cc97f91d43b885d'
     $component.version | Should -BeExactly '2.0.0'
     $ledger.componentVersion | Should -BeExactly $component.version
     $ledger.projectionEvidence.path | Should -BeExactly 'scripts/Maester.ViewerProjection.psm1'
