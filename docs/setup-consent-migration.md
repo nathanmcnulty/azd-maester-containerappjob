@@ -4,7 +4,7 @@ This deployment uses Maester 3.0.0 with the existing reviewed permission baselin
 
 This host uses Maester hooks 3.2.0 and Graph coordinator 1.3.0.
 See [the component lockfile](../azd-components.lock.json) for exact pins.
-The coordinator source revision is `a62e59c6d1e0bd519f8c2c9e82c2aa76fa70d345`.
+The coordinator source revision is `40013324a7025303a1520da5bef07761f4329caf`.
 
 ## Sign in as the setup operator
 

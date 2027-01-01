@@ -2,7 +2,7 @@
 
 This candidate stages the canonical Caddy viewer source for the Container Apps Job host. It continues the [Container prototype](https://github.com/nathanmcnulty/azd-maester-containerappjob/pull/29) for [host issue #42](https://github.com/nathanmcnulty/azd-maester-containerappjob/issues/42) and the [two-host review](https://github.com/nathanmcnulty/azd-reference/issues/129).
 
-The component lock pins [maester-caddy-viewer 2.0.0](https://github.com/nathanmcnulty/azd-reference/commit/97adb207ac9dfc3410223e1815f018847daa2138). The worker uses the Maester 3.0.0 content policy. Both the publisher and reader require schema 2.0 manifests and pointers. The ledger retains the earlier projection hash for comparison. Build with `viewer/vendor/Azd.MaesterCaddyViewer` as the Docker context and its `viewer/Dockerfile` as the build file.
+The component lock pins [maester-caddy-viewer 2.0.0](https://github.com/nathanmcnulty/azd-reference/commit/8ad18001486bb4bb4eb96de73cc97f91d43b885d). The worker uses the Maester 3.0.0 content policy. Both the publisher and reader require schema 2.0 manifests and pointers. The ledger retains the earlier projection hash for comparison. Build with `viewer/vendor/Azd.MaesterCaddyViewer` as the Docker context and its `viewer/Dockerfile` as the build file.
 
 Prepare the local Linux x64 image pair from the same locked build context.
 
